@@ -482,14 +482,25 @@ export default function App() {
       const weeklyTurno = remote.weeklyTurnoData
         ? { ...(prev.weeklyTurnoData || {}), ...normalizeWeeklyTurnoData(remote.weeklyTurnoData) }
         : prev.weeklyTurnoData || {};
-      const weeklyDates = remote.weeklyDates
-        ? { ...prev.weeklyDates, ...normalizeWeeklyDates(remote.weeklyDates) }
-        : prev.weeklyDates;
-      const activeWeek = remote.activeWeek ? normalizeWeekKey(remote.activeWeek) : prev.activeWeek;
-      const fechaEvaluacion =
-        remote.fechaEvaluacion || weeklyDates[activeWeek] || prev.fechaEvaluacion;
-      const fechaAnterior = remote.fechaAnterior || prev.fechaAnterior;
-      const growthRateBasis = remote.growthRateBasis || prev.growthRateBasis;
+      const weeklyDates = recentlyEdited
+        ? prev.weeklyDates
+        : remote.weeklyDates
+          ? { ...prev.weeklyDates, ...normalizeWeeklyDates(remote.weeklyDates) }
+          : prev.weeklyDates;
+      const activeWeek = recentlyEdited
+        ? prev.activeWeek
+        : remote.activeWeek
+          ? normalizeWeekKey(remote.activeWeek)
+          : prev.activeWeek;
+      const fechaEvaluacion = recentlyEdited
+        ? prev.fechaEvaluacion
+        : remote.fechaEvaluacion || weeklyDates[activeWeek] || prev.fechaEvaluacion;
+      const fechaAnterior = recentlyEdited
+        ? prev.fechaAnterior
+        : remote.fechaAnterior || prev.fechaAnterior;
+      const growthRateBasis = recentlyEdited
+        ? prev.growthRateBasis
+        : remote.growthRateBasis || prev.growthRateBasis;
       const kpis = remote.kpis && remote.kpis.length > 0 ? remote.kpis : prev.kpis;
 
       const mergedFundo = remote.fundo || prev.fundo;
@@ -1413,6 +1424,23 @@ export default function App() {
     );
   };
 
+  const handleUpdateDaysBetween = (days: number) => {
+    if (!Number.isFinite(days) || days <= 0) return;
+    updateStateAndPersist((prev) => {
+      const baseEval = prev.fechaEvaluacion || new Date().toISOString().slice(0, 10);
+      const nextAnterior = addDaysToYmd(baseEval, -days);
+      return {
+        ...prev,
+        fechaEvaluacion: baseEval,
+        fechaAnterior: nextAnterior,
+        weeklyDates: {
+          ...prev.weeklyDates,
+          [prev.activeWeek]: baseEval,
+        },
+      };
+    }, true);
+  };
+
   const handleUpdateGrowthRateBasis = (basis: GrowthRateBasis) => {
     updateStateAndPersist(
       (prev) => ({
@@ -1667,6 +1695,7 @@ export default function App() {
         onPrint={() => window.print()}
         onOpenMasterCatalog={() => setModalCatalogOpen(true)}
         onOpenFirebaseConfig={() => setModalFirebaseOpen(true)}
+        onClearAllValvesForNewDay={handleClearAllValvesForNewDay}
         onResetDefaults={handleResetDefaults}
       />
 
@@ -1721,6 +1750,7 @@ export default function App() {
           onUpdateField={handleUpdateHeaderField}
           onUpdateFechaEvaluacion={handleUpdateFechaEvaluacion}
           onUpdateFechaAnterior={handleUpdateFechaAnterior}
+          onUpdateDaysBetween={handleUpdateDaysBetween}
           onUpdateGrowthRateBasis={handleUpdateGrowthRateBasis}
           onChangeActiveWeek={handleChangeActiveWeek}
           onAddNewWeek={handleAddNewWeek}

@@ -35,6 +35,7 @@ interface HeaderSectionProps {
   ) => void;
   onUpdateFechaEvaluacion: (dateStr: string) => void;
   onUpdateFechaAnterior: (dateStr: string) => void;
+  onUpdateDaysBetween: (days: number) => void;
   onUpdateGrowthRateBasis: (basis: GrowthRateBasis) => void;
   onChangeActiveWeek: (weekName: string) => void;
   onAddNewWeek: () => void;
@@ -62,12 +63,15 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
   onUpdateField,
   onUpdateFechaEvaluacion,
   onUpdateFechaAnterior,
+  onUpdateDaysBetween,
   onUpdateGrowthRateBasis,
   onChangeActiveWeek,
   onAddNewWeek,
   onOpenFirebaseConfig,
 }) => {
   const diasTranscurridos = getDaysBetweenDates(fechaAnterior, fechaEvaluacion);
+  const isInvertedDates =
+    Boolean(fechaAnterior && fechaEvaluacion) && fechaAnterior > fechaEvaluacion;
 
   return (
     <section className="header-card" id="headerSection">
@@ -179,20 +183,59 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
             onChange={(e) => onUpdateFechaEvaluacion(e.target.value)}
           />
 
-          <span
+          <div
             style={{
-              background: diasTranscurridos > 0 ? '#dcfce7' : '#fef3c7',
-              color: diasTranscurridos > 0 ? '#166534' : '#92400e',
-              border: `1px solid ${diasTranscurridos > 0 ? '#86efac' : '#fde68a'}`,
-              padding: '4px 10px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              background: isInvertedDates
+                ? '#fee2e2'
+                : diasTranscurridos > 0
+                  ? '#dcfce7'
+                  : '#fef3c7',
+              color: isInvertedDates
+                ? '#991b1b'
+                : diasTranscurridos > 0
+                  ? '#166534'
+                  : '#92400e',
+              border: `1px solid ${isInvertedDates ? '#fca5a5' : diasTranscurridos > 0 ? '#86efac' : '#fde68a'}`,
+              padding: '3px 9px',
               borderRadius: '8px',
               fontSize: '0.78rem',
               fontWeight: 800,
             }}
-            title="Días transcurridos entre la fecha anterior y la fecha de evaluación actual"
+            title="Se calcula automáticamente entre Fecha Anterior y Fecha Evaluación, o puedes escribir aquí los días"
           >
-            {diasTranscurridos} días entre eval.
-          </span>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              style={{
+                width: '42px',
+                padding: '2px 4px',
+                borderRadius: '5px',
+                border: '1px solid #cbd5e1',
+                background: '#ffffff',
+                color: '#0f172a',
+                fontWeight: 800,
+                fontSize: '0.8rem',
+                textAlign: 'center',
+              }}
+              value={diasTranscurridos}
+              onChange={(e) => {
+                const n = parseInt(e.target.value, 10);
+                if (!Number.isNaN(n) && n > 0) {
+                  onUpdateDaysBetween(n);
+                }
+              }}
+              title="Días transcurridos entre evaluaciones (editable)"
+            />
+            <span>
+              {isInvertedDates
+                ? 'días (Fecha Eval. debe ser mayor)'
+                : 'días entre eval.'}
+            </span>
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
@@ -318,20 +361,6 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           >
             {semana}
           </div>
-        </div>
-
-        <div className="meta-item">
-          <span className="meta-label">
-            <i className="fa-solid fa-calendar-check" /> Fecha de Evaluación
-          </span>
-          <input
-            type="date"
-            id="metaFechaEvaluacion"
-            className="meta-value"
-            style={{ background: 'transparent', cursor: 'pointer' }}
-            value={fechaEvaluacion}
-            onChange={(e) => onUpdateFechaEvaluacion(e.target.value)}
-          />
         </div>
 
         <div className="meta-item">

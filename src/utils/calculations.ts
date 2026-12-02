@@ -165,10 +165,22 @@ export function getPreviousWeekKey(
 
 export function getDaysBetweenDates(fechaAnterior?: string, fechaEvaluacion?: string): number {
   if (!fechaAnterior || !fechaEvaluacion) return 0;
-  const parseYmd = (str: string) => {
-    const parts = str.split('-').map(Number);
-    if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
-    return Date.UTC(parts[0], parts[1] - 1, parts[2]);
+  const parseYmd = (raw: string) => {
+    const clean = raw.trim().slice(0, 10);
+    let parts: number[];
+    if (clean.includes('-')) {
+      parts = clean.split('-').map(Number);
+      if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+      return Date.UTC(parts[0], parts[1] - 1, parts[2]);
+    }
+    if (clean.includes('/')) {
+      parts = clean.split('/').map(Number);
+      if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
+      // DD/MM/YYYY vs YYYY/MM/DD
+      if (parts[0] > 31) return Date.UTC(parts[0], parts[1] - 1, parts[2]);
+      return Date.UTC(parts[2], parts[1] - 1, parts[0]);
+    }
+    return null;
   };
   const tPrev = parseYmd(fechaAnterior);
   const tCurr = parseYmd(fechaEvaluacion);

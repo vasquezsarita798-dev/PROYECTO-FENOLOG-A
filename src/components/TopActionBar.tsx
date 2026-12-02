@@ -10,6 +10,7 @@ interface TopActionBarProps {
   onPrint: () => void;
   onOpenMasterCatalog: () => void;
   onOpenFirebaseConfig: () => void;
+  onClearAllValvesForNewDay: () => void;
   onResetDefaults: () => void;
 }
 
@@ -23,6 +24,7 @@ export const TopActionBar: React.FC<TopActionBarProps> = ({
   onPrint,
   onOpenMasterCatalog,
   onOpenFirebaseConfig,
+  onClearAllValvesForNewDay,
   onResetDefaults,
 }) => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -82,6 +84,15 @@ export const TopActionBar: React.FC<TopActionBarProps> = ({
           title="Agregar nueva válvula con 3 plantas y 3 flujos"
         >
           <i className="fa-solid fa-faucet-drip" /> + Válvula
+        </button>
+
+        <button
+          className="btn btn-secondary"
+          style={{ color: '#b45309', borderColor: '#f59e0b', background: '#fffbeb' }}
+          onClick={onClearAllValvesForNewDay}
+          title="Guarda el historial semanal y limpia las válvulas actuales para iniciar una nueva jornada"
+        >
+          <i className="fa-solid fa-broom" /> Nueva Jornada
         </button>
 
         <button

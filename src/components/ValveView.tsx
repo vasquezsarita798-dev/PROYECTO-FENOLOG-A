@@ -156,6 +156,20 @@ export const ValveView: React.FC<ValveViewProps> = ({
             </span>
           )}
           <span>Cada válvula registra 3 plantas y sus 3 flujos (5 brotes cada uno).</span>
+          <button
+            className="btn btn-sm btn-secondary"
+            style={{
+              whiteSpace: 'nowrap',
+              color: '#b45309',
+              borderColor: '#f59e0b',
+              background: '#fffbeb',
+              fontWeight: 700,
+            }}
+            onClick={onClearAllValvesForNewDay}
+            title="Guarda el historial semanal y limpia las válvulas actuales para iniciar una nueva jornada"
+          >
+            <i className="fa-solid fa-broom" /> Nueva Jornada
+          </button>
         </div>
       </div>
 
@@ -251,15 +265,6 @@ export const ValveView: React.FC<ValveViewProps> = ({
           onClick={onAddNewValve}
         >
           <i className="fa-solid fa-plus" /> Nueva Válvula
-        </button>
-
-        <button
-          className="btn btn-sm btn-secondary"
-          style={{ whiteSpace: 'nowrap', color: '#b45309', borderColor: '#fcd34d', background: '#fffbeb' }}
-          onClick={onClearAllValvesForNewDay}
-          title="Guarda el historial semanal y limpia las válvulas actuales para iniciar una nueva jornada"
-        >
-          <i className="fa-solid fa-broom" /> Nueva Jornada
         </button>
       </div>
 
