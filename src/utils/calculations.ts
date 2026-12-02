@@ -1,4 +1,4 @@
-import { createDefaultShoots } from '../data/defaults';
+import { createZeroShoots } from '../data/defaults';
 import type {
   FlattenedPlantRow,
   GrowthRateBasis,
@@ -6,10 +6,12 @@ import type {
   MasterCatalogItem,
   NumericInput,
   PlantData,
+  PlantLengthHistoryEntry,
   ShootMeasurement,
   ValveData,
   WeeklyModuleData,
   WeeklyModuleStats,
+  WeeklyPlantHistory,
   WeeklyTurnoData,
   WeeklyTurnoStats,
 } from '../types/phenology';
@@ -230,16 +232,158 @@ export function resolveValveTurno(
   return '1';
 }
 
+export function normalizeFundoKey(raw?: string): string {
+  return (raw || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function normalizeValveKeyForLookup(raw?: string): string {
+  const norm = normalizeValveNumber(raw);
+  const n = parseInt(norm, 10);
+  return !Number.isNaN(n) ? String(n) : norm.toLowerCase();
+}
+
+export function normalizePlantKey(raw?: string): string {
+  const cleaned = (raw || '').trim();
+  const match =
+    cleaned.match(/^(?:planta|pta\.?|p-?)\s*0*(\d+)$/i) || cleaned.match(/^0*(\d+)$/);
+  if (match) return match[1];
+  return cleaned.toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function buildPlantHistoryKey(
+  fundo: string,
+  modulo: string,
+  turno: string,
+  valvula: string,
+  planta: string,
+): string {
+  return [
+    normalizeFundoKey(fundo),
+    normalizeModuleNumber(modulo),
+    normalizeTurnoNumber(turno),
+    normalizeValveKeyForLookup(valvula),
+    normalizePlantKey(planta),
+  ].join('||');
+}
+
+function hasValidNumber(val: NumericInput | undefined | null): boolean {
+  if (val === undefined || val === null || val === '') return false;
+  return !Number.isNaN(Number(val));
+}
+
+export function hasShootMeasurements(
+  shootsArr: ShootMeasurement[] | undefined,
+  prop?: 'longitud' | 'diametro',
+): boolean {
+  if (!shootsArr || shootsArr.length === 0) return false;
+  return shootsArr.some((s) => {
+    if (prop) return hasValidNumber(s[prop]);
+    return hasValidNumber(s.longitud) || hasValidNumber(s.diametro);
+  });
+}
+
+export function hasPlantInputData(plant: PlantData): boolean {
+  if (
+    hasValidNumber(plant.cant_flujo1) ||
+    hasValidNumber(plant.cant_flujo2) ||
+    hasValidNumber(plant.cant_flujo3) ||
+    hasValidNumber(plant.induccion) ||
+    hasValidNumber(plant.inactivos) ||
+    hasValidNumber(plant.vigorosos) ||
+    hasValidNumber(plant.no_vigorosos) ||
+    hasValidNumber(plant.basales) ||
+    hasValidNumber(plant.retonos) ||
+    hasValidNumber(plant.despunte) ||
+    hasValidNumber(plant.altura_planta) ||
+    hasValidNumber(plant.prev_long_f1) ||
+    hasValidNumber(plant.prev_long_f2) ||
+    hasValidNumber(plant.prev_long_f3)
+  ) {
+    return true;
+  }
+  if ((plant.observaciones || '').trim() !== '') return true;
+  if (
+    hasShootMeasurements(plant.flujo1) ||
+    hasShootMeasurements(plant.flujo2) ||
+    hasShootMeasurements(plant.flujo3)
+  ) {
+    return true;
+  }
+  if (plant.customFields) {
+    return Object.values(plant.customFields).some((v) => String(v ?? '').trim() !== '');
+  }
+  return false;
+}
+
+const LEGACY_DEMO_OBSERVATIONS = new Set([
+  'Brote apical con excelente vigor',
+  'Buen equilibrio foliar',
+  'Módulo 2 con crecimiento inicial',
+]);
+
+export function isUntouchedDemoValve(valve: ValveData): boolean {
+  if (valve.submittedAt || valve.updatedAt) return false;
+  if (!['V-01', 'V-02', 'V-03'].includes(valve.id)) return false;
+  const firstObs = valve.plantas?.[0]?.observaciones || '';
+  return LEGACY_DEMO_OBSERVATIONS.has(firstObs);
+}
+
+export function filterValvesWithInputData(
+  valves: ValveData[],
+): { valve: ValveData; vIdx: number; plants: { plant: PlantData; pIdx: number }[] }[] {
+  const result: {
+    valve: ValveData;
+    vIdx: number;
+    plants: { plant: PlantData; pIdx: number }[];
+  }[] = [];
+
+  (valves || []).forEach((valve, vIdx) => {
+    if (isUntouchedDemoValve(valve)) return;
+    const activePlants: { plant: PlantData; pIdx: number }[] = [];
+    (valve.plantas || []).forEach((plant, pIdx) => {
+      if (hasPlantInputData(plant)) {
+        activePlants.push({ plant, pIdx });
+      }
+    });
+    if (activePlants.length > 0) {
+      result.push({ valve, vIdx, plants: activePlants });
+    }
+  });
+
+  return result;
+}
+
 export function getShootsAvg(
   shootsArr: ShootMeasurement[] | undefined,
   prop: 'longitud' | 'diametro',
 ): number {
   if (!shootsArr || shootsArr.length === 0) return 0;
   let sum = 0;
+  let count = 0;
   shootsArr.forEach((s) => {
-    sum += parseFloat(String(s[prop])) || 0;
+    const raw = s[prop];
+    if (raw === '' || raw === undefined || raw === null) return;
+    const num = Number(raw);
+    if (!Number.isNaN(num)) {
+      sum += num;
+      count++;
+    }
   });
-  return +(sum / shootsArr.length).toFixed(1);
+  if (count === 0) return 0;
+  return +(sum / count).toFixed(1);
+}
+
+export function averageActiveFlushes(values: number[], activeFlags: boolean[]): number {
+  let sum = 0;
+  let count = 0;
+  values.forEach((val, idx) => {
+    if (activeFlags[idx]) {
+      sum += val;
+      count++;
+    }
+  });
+  if (count === 0) return 0;
+  return +(sum / count).toFixed(1);
 }
 
 export function toNumericValue(val: NumericInput | undefined, fallback = 0): number {
@@ -248,58 +392,176 @@ export function toNumericValue(val: NumericInput | undefined, fallback = 0): num
   return Number.isNaN(n) ? fallback : n;
 }
 
+export function extractPlantHistoryFromValves(
+  valves: ValveData[],
+  masterCatalog: MasterCatalogItem[] = [],
+  defaultFundo = '',
+  fecha?: string,
+): Record<string, PlantLengthHistoryEntry> {
+  const entries: Record<string, PlantLengthHistoryEntry> = {};
+  (valves || []).forEach((valve) => {
+    if (isUntouchedDemoValve(valve)) return;
+    const fundo = valve.fundo || defaultFundo || '';
+    const modulo = normalizeModuleNumber(valve.modulo);
+    const turno = resolveValveTurno(valve, masterCatalog);
+    const valvula = normalizeValveNumber(valve.nombre);
+
+    (valve.plantas || []).forEach((plant) => {
+      const f2 = plant.flujo2 || createZeroShoots();
+      const hasF1 = hasShootMeasurements(plant.flujo1, 'longitud');
+      const hasF2 = hasShootMeasurements(f2, 'longitud');
+      const hasF3 = hasShootMeasurements(plant.flujo3, 'longitud');
+      if (!hasF1 && !hasF2 && !hasF3) return;
+
+      const f1Long = getShootsAvg(plant.flujo1, 'longitud');
+      const f2Long = getShootsAvg(f2, 'longitud');
+      const f3Long = getShootsAvg(plant.flujo3, 'longitud');
+      const longProm = averageActiveFlushes([f1Long, f2Long, f3Long], [hasF1, hasF2, hasF3]);
+
+      const key = buildPlantHistoryKey(fundo, modulo, turno, valvula, plant.nombre);
+      entries[key] = {
+        fundo,
+        modulo,
+        turno,
+        valvula,
+        variedad: valve.variedad,
+        planta: plant.nombre,
+        f1_long: f1Long,
+        f2_long: f2Long,
+        f3_long: f3Long,
+        long_prom: longProm,
+        has_f1: hasF1,
+        has_f2: hasF2,
+        has_f3: hasF3,
+        fecha,
+        updatedAt: valve.updatedAt || Date.now(),
+      };
+    });
+  });
+  return entries;
+}
+
+export interface ResolvePrevLengthContext {
+  fundo?: string;
+  modulo: string;
+  turno?: string;
+  valvula?: string;
+  weeklyPlantHistory?: WeeklyPlantHistory;
+  activeWeek: string;
+}
+
 export function resolvePlantPreviousLengths(
   plant: PlantData,
-  modulo: string,
-  f1Long: number,
-  f2Long: number,
-  f3Long: number,
-  weeklyModuleData: WeeklyModuleData,
-  activeWeek: string,
-): { prevF1: number; prevF2: number; prevF3: number; prevProm: number } {
-  const hasPrevF1 = plant.prev_long_f1 !== undefined && plant.prev_long_f1 !== '';
-  const hasPrevF2 = plant.prev_long_f2 !== undefined && plant.prev_long_f2 !== '';
-  const hasPrevF3 = plant.prev_long_f3 !== undefined && plant.prev_long_f3 !== '';
+  context: ResolvePrevLengthContext,
+): {
+  prevF1: number;
+  prevF2: number;
+  prevF3: number;
+  prevProm: number;
+  hasPrevF1: boolean;
+  hasPrevF2: boolean;
+  hasPrevF3: boolean;
+  hasPrevData: boolean;
+} {
+  const manualF1 = hasValidNumber(plant.prev_long_f1);
+  const manualF2 = hasValidNumber(plant.prev_long_f2);
+  const manualF3 = hasValidNumber(plant.prev_long_f3);
 
-  const isUnmeasuredZero =
-    f1Long === 0 && f2Long === 0 && f3Long === 0 && !hasPrevF1 && !hasPrevF2 && !hasPrevF3;
+  let histMatch: PlantLengthHistoryEntry | undefined;
+  const historyMap = context.weeklyPlantHistory;
+  if (historyMap) {
+    const normActive = normalizeWeekKey(context.activeWeek);
+    const activeNum = parseFloat(normActive);
+    const allWeekKeys = Object.keys(historyMap).sort((a, b) => {
+      const na = parseFloat(a);
+      const nb = parseFloat(b);
+      if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+      return a.localeCompare(b);
+    });
 
-  if (isUnmeasuredZero) {
-    return { prevF1: 0, prevF2: 0, prevF3: 0, prevProm: 0 };
+    const priorWeeks = allWeekKeys
+      .filter((w) => {
+        const nw = normalizeWeekKey(w);
+        if (nw === normActive) return false;
+        const wn = parseFloat(nw);
+        if (!Number.isNaN(wn) && !Number.isNaN(activeNum)) {
+          return wn < activeNum;
+        }
+        return nw.localeCompare(normActive) < 0;
+      })
+      .reverse();
+
+    const lookupKey = buildPlantHistoryKey(
+      context.fundo || '',
+      context.modulo,
+      context.turno || '1',
+      context.valvula || '',
+      plant.nombre,
+    );
+
+    for (const w of priorWeeks) {
+      const found = historyMap[w]?.[lookupKey];
+      if (found) {
+        histMatch = found;
+        break;
+      }
+    }
   }
 
-  const prevWeek = getPreviousWeekKey(weeklyModuleData, activeWeek);
-  const prevModStats = prevWeek ? weeklyModuleData[prevWeek]?.[modulo] : undefined;
+  const histHasF1 = Boolean(histMatch && (histMatch.has_f1 ?? histMatch.f1_long > 0));
+  const histHasF2 = Boolean(histMatch && (histMatch.has_f2 ?? histMatch.f2_long > 0));
+  const histHasF3 = Boolean(histMatch && (histMatch.has_f3 ?? histMatch.f3_long > 0));
 
-  const prevF1 = hasPrevF1
+  const hasPrevF1 = manualF1 || histHasF1;
+  const hasPrevF2 = manualF2 || histHasF2;
+  const hasPrevF3 = manualF3 || histHasF3;
+  const hasPrevData = hasPrevF1 || hasPrevF2 || hasPrevF3;
+
+  if (!hasPrevData) {
+    return {
+      prevF1: 0,
+      prevF2: 0,
+      prevF3: 0,
+      prevProm: 0,
+      hasPrevF1: false,
+      hasPrevF2: false,
+      hasPrevF3: false,
+      hasPrevData: false,
+    };
+  }
+
+  const prevF1 = manualF1
     ? toNumericValue(plant.prev_long_f1, 0)
-    : prevModStats?.f1_long !== undefined
-      ? prevModStats.f1_long
-      : f1Long;
+    : histHasF1 && histMatch
+      ? histMatch.f1_long
+      : 0;
 
-  const prevF2 = hasPrevF2
+  const prevF2 = manualF2
     ? toNumericValue(plant.prev_long_f2, 0)
-    : prevModStats?.f2_long !== undefined
-      ? prevModStats.f2_long
-      : f2Long;
+    : histHasF2 && histMatch
+      ? histMatch.f2_long
+      : 0;
 
-  const prevF3 = hasPrevF3
+  const prevF3 = manualF3
     ? toNumericValue(plant.prev_long_f3, 0)
-    : prevModStats?.f3_long !== undefined
-      ? prevModStats.f3_long
-      : f3Long;
+    : histHasF3 && histMatch
+      ? histMatch.f3_long
+      : 0;
 
-  const prevProm = +((prevF1 + prevF2 + prevF3) / 3).toFixed(1);
-  return { prevF1, prevF2, prevF3, prevProm };
+  const prevProm = averageActiveFlushes([prevF1, prevF2, prevF3], [hasPrevF1, hasPrevF2, hasPrevF3]);
+  return { prevF1, prevF2, prevF3, prevProm, hasPrevF1, hasPrevF2, hasPrevF3, hasPrevData };
 }
 
 export interface CalcOptions {
   weeklyModuleData?: WeeklyModuleData;
+  weeklyPlantHistory?: WeeklyPlantHistory;
   activeWeek?: string;
   fechaEvaluacion?: string;
   fechaAnterior?: string;
   growthRateBasis?: GrowthRateBasis;
   masterCatalog?: MasterCatalogItem[];
+  defaultFundo?: string;
+  onlyWithInput?: boolean;
 }
 
 export function getFlattenedPlantRows(
@@ -307,23 +569,38 @@ export function getFlattenedPlantRows(
   options: CalcOptions = {},
 ): FlattenedPlantRow[] {
   const {
-    weeklyModuleData = {},
+    weeklyPlantHistory = {},
     activeWeek = '47',
     fechaEvaluacion = '',
     fechaAnterior = '',
     growthRateBasis = 'global',
     masterCatalog = [],
+    defaultFundo = '',
+    onlyWithInput = false,
   } = options;
 
   const diasEval = getDaysBetweenDates(fechaAnterior, fechaEvaluacion);
   const rows: FlattenedPlantRow[] = [];
 
   valvesData.forEach((valve, vIdx) => {
+    if (onlyWithInput && isUntouchedDemoValve(valve)) return;
+
+    const fundo = valve.fundo || defaultFundo || 'Fundo Don Luis - Pisco';
     const modulo = normalizeModuleNumber(valve.modulo);
     const turno = resolveValveTurno(valve, masterCatalog);
     const valvulaNum = normalizeValveNumber(valve.nombre);
+
     valve.plantas.forEach((plant, pIdx) => {
-      const flujo2 = plant.flujo2 || createDefaultShoots(25.0, 4.5);
+      if (onlyWithInput && !hasPlantInputData(plant)) return;
+
+      const flujo2 = plant.flujo2 || createZeroShoots();
+      const hasF1Long = hasShootMeasurements(plant.flujo1, 'longitud');
+      const hasF2Long = hasShootMeasurements(flujo2, 'longitud');
+      const hasF3Long = hasShootMeasurements(plant.flujo3, 'longitud');
+      const hasF1Diam = hasShootMeasurements(plant.flujo1, 'diametro');
+      const hasF2Diam = hasShootMeasurements(flujo2, 'diametro');
+      const hasF3Diam = hasShootMeasurements(plant.flujo3, 'diametro');
+
       const f1Long = getShootsAvg(plant.flujo1, 'longitud');
       const f1Diam = getShootsAvg(plant.flujo1, 'diametro');
       const f2Long = getShootsAvg(flujo2, 'longitud');
@@ -331,41 +608,58 @@ export function getFlattenedPlantRows(
       const f3Long = getShootsAvg(plant.flujo3, 'longitud');
       const f3Diam = getShootsAvg(plant.flujo3, 'diametro');
 
-      const longProm = +((f1Long + f2Long + f3Long) / 3).toFixed(1);
-      const diamProm = +((f1Diam + f2Diam + f3Diam) / 3).toFixed(1);
-
-      const { prevF1, prevF2, prevF3, prevProm } = resolvePlantPreviousLengths(
-        plant,
-        modulo,
-        f1Long,
-        f2Long,
-        f3Long,
-        weeklyModuleData,
-        activeWeek,
+      const longProm = averageActiveFlushes(
+        [f1Long, f2Long, f3Long],
+        [hasF1Long, hasF2Long, hasF3Long],
+      );
+      const diamProm = averageActiveFlushes(
+        [f1Diam, f2Diam, f3Diam],
+        [hasF1Diam, hasF2Diam, hasF3Diam],
       );
 
+      const { prevF1, prevF2, prevF3, prevProm, hasPrevF1, hasPrevF2, hasPrevF3, hasPrevData } =
+        resolvePlantPreviousLengths(plant, {
+          fundo,
+          modulo,
+          turno,
+          valvula: valvulaNum,
+          weeklyPlantHistory,
+          activeWeek,
+        });
+
       const effectiveDays = diasEval > 0 ? diasEval : plant.dias || 0;
-      const tasaF1 = effectiveDays > 0 ? +((f1Long - prevF1) / effectiveDays).toFixed(2) : 0;
-      const tasaF2 = effectiveDays > 0 ? +((f2Long - prevF2) / effectiveDays).toFixed(2) : 0;
-      const tasaF3 = effectiveDays > 0 ? +((f3Long - prevF3) / effectiveDays).toFixed(2) : 0;
+      const tasaF1 =
+        effectiveDays > 0 && hasPrevF1 && hasF1Long
+          ? +((f1Long - prevF1) / effectiveDays).toFixed(2)
+          : 0;
+      const tasaF2 =
+        effectiveDays > 0 && hasPrevF2 && hasF2Long
+          ? +((f2Long - prevF2) / effectiveDays).toFixed(2)
+          : 0;
+      const tasaF3 =
+        effectiveDays > 0 && hasPrevF3 && hasF3Long
+          ? +((f3Long - prevF3) / effectiveDays).toFixed(2)
+          : 0;
       const tasaGlobal =
-        effectiveDays > 0 ? +((longProm - prevProm) / effectiveDays).toFixed(2) : 0;
+        effectiveDays > 0 && hasPrevData && (hasF1Long || hasF2Long || hasF3Long)
+          ? +((longProm - prevProm) / effectiveDays).toFixed(2)
+          : 0;
 
       let tasa = tasaGlobal;
       if (growthRateBasis === 'flujo1') tasa = tasaF1;
       else if (growthRateBasis === 'flujo2') tasa = tasaF2;
       else if (growthRateBasis === 'flujo3') tasa = tasaF3;
 
-      const cantF1 = plant.cant_flujo1 !== undefined ? toNumericValue(plant.cant_flujo1, 0) : 5;
-      const cantF2 = plant.cant_flujo2 !== undefined ? toNumericValue(plant.cant_flujo2, 0) : 5;
-      const cantF3 = plant.cant_flujo3 !== undefined ? toNumericValue(plant.cant_flujo3, 0) : 5;
+      const cantF1 = toNumericValue(plant.cant_flujo1, 0);
+      const cantF2 = toNumericValue(plant.cant_flujo2, 0);
+      const cantF3 = toNumericValue(plant.cant_flujo3, 0);
       const totalBrotes = cantF1 + cantF2 + cantF3;
 
       rows.push({
         ...(plant.customFields || {}),
         vIdx,
         pIdx,
-        fundo: valve.fundo || 'Fundo Don Luis',
+        fundo,
         modulo,
         turno,
         valvula: valvulaNum,
@@ -388,6 +682,7 @@ export function getFlattenedPlantRows(
         tasa_f3: tasaF3,
         long_prom: longProm,
         prev_long_prom: prevProm,
+        has_prev_long: hasPrevData ? 1 : 0,
         diam_prom: diamProm,
         dias_eval: effectiveDays,
         tasa,
@@ -418,26 +713,54 @@ export function calculateMetricsAndWeeklyUpdate(
   growthRateBasis: GrowthRateBasis = 'global',
   weeklyTurnoData: WeeklyTurnoData = {},
   masterCatalog: MasterCatalogItem[] = [],
+  weeklyPlantHistory: WeeklyPlantHistory = {},
+  defaultFundo = '',
 ): {
   updatedWeeklyData: WeeklyModuleData;
   updatedWeeklyTurnoData: WeeklyTurnoData;
+  updatedWeeklyPlantHistory: WeeklyPlantHistory;
   updatedKpis: KpiCard[];
 } {
   const normWeek = normalizeWeekKey(activeWeek);
+  const currentWeekPlantEntries = extractPlantHistoryFromValves(
+    valvesData,
+    masterCatalog,
+    defaultFundo,
+    fechaEvaluacion,
+  );
+  const updatedWeeklyPlantHistory: WeeklyPlantHistory = {
+    ...weeklyPlantHistory,
+    [normWeek]: {
+      ...(weeklyPlantHistory[normWeek] || {}),
+      ...currentWeekPlantEntries,
+    },
+  };
+
   const flatRows = getFlattenedPlantRows(valvesData, {
     weeklyModuleData,
+    weeklyPlantHistory: updatedWeeklyPlantHistory,
     activeWeek: normWeek,
     fechaEvaluacion,
     fechaAnterior,
     growthRateBasis,
     masterCatalog,
+    defaultFundo,
+    onlyWithInput: true,
   });
 
   if (flatRows.length === 0) {
+    const emptyKpis = kpis.map((kpi) => {
+      if (!kpi.boundKey) return kpi;
+      if (kpi.boundKey === 'vigorRatio' || kpi.boundKey === 'basalesRatio') {
+        return { ...kpi, value: '- / -' };
+      }
+      return { ...kpi, value: '-' };
+    });
     return {
       updatedWeeklyData: weeklyModuleData,
       updatedWeeklyTurnoData: weeklyTurnoData,
-      updatedKpis: kpis,
+      updatedWeeklyPlantHistory,
+      updatedKpis: emptyKpis,
     };
   }
 
@@ -522,7 +845,7 @@ export function calculateMetricsAndWeeklyUpdate(
     const t = String(r.turno || '1');
     const effDays = diasEval > 0 ? diasEval : r.dias_eval || 7;
     const tasaGlobalPlant =
-      effDays > 0 ? +((r.long_prom - r.prev_long_prom) / effDays).toFixed(2) : 0;
+      effDays > 0 && r.has_prev_long ? +((r.long_prom - r.prev_long_prom) / effDays).toFixed(2) : 0;
 
     if (!modSums[m]) {
       modSums[m] = {
@@ -712,7 +1035,7 @@ export function calculateMetricsAndWeeklyUpdate(
     return kpi;
   });
 
-  return { updatedWeeklyData, updatedWeeklyTurnoData, updatedKpis };
+  return { updatedWeeklyData, updatedWeeklyTurnoData, updatedWeeklyPlantHistory, updatedKpis };
 }
 
 export interface GrowthComparisonRow {
@@ -909,6 +1232,7 @@ export function computeSegmentedKpis(params: {
   masterCatalog: MasterCatalogItem[];
   weeklyModuleData: WeeklyModuleData;
   weeklyTurnoData: WeeklyTurnoData;
+  weeklyPlantHistory?: WeeklyPlantHistory;
   weeklyDates: Record<string, string>;
   activeWeek: string;
   fechaEvaluacion: string;
@@ -917,6 +1241,7 @@ export function computeSegmentedKpis(params: {
   filterWeek: string;
   filterModulo: string;
   filterTurno: string;
+  defaultFundo?: string;
 }): SegmentedKpiResult {
   const {
     kpis,
@@ -924,6 +1249,7 @@ export function computeSegmentedKpis(params: {
     masterCatalog,
     weeklyModuleData,
     weeklyTurnoData,
+    weeklyPlantHistory = {},
     weeklyDates,
     activeWeek,
     fechaEvaluacion,
@@ -932,6 +1258,7 @@ export function computeSegmentedKpis(params: {
     filterWeek,
     filterModulo,
     filterTurno,
+    defaultFundo = '',
   } = params;
 
   const weeks = getSortedWeekKeys(weeklyModuleData);
@@ -1014,11 +1341,14 @@ export function computeSegmentedKpis(params: {
   if (targetWeek === normActive) {
     const flatRows = getFlattenedPlantRows(valvesData, {
       weeklyModuleData,
+      weeklyPlantHistory,
       activeWeek: normActive,
       fechaEvaluacion,
       fechaAnterior,
       growthRateBasis,
       masterCatalog,
+      defaultFundo,
+      onlyWithInput: true,
     });
 
     const filtered = flatRows.filter((r) => {

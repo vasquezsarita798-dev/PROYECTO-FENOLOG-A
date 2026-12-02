@@ -98,6 +98,26 @@ export interface WeeklyTurnoStats {
 
 export type WeeklyTurnoData = Record<string, Record<string, WeeklyTurnoStats>>;
 
+export interface PlantLengthHistoryEntry {
+  fundo: string;
+  modulo: string;
+  turno: string;
+  valvula: string;
+  variedad?: string;
+  planta: string;
+  f1_long: number;
+  f2_long: number;
+  f3_long: number;
+  long_prom: number;
+  has_f1?: boolean;
+  has_f2?: boolean;
+  has_f3?: boolean;
+  fecha?: string;
+  updatedAt?: number;
+}
+
+export type WeeklyPlantHistory = Record<string, Record<string, PlantLengthHistoryEntry>>;
+
 export interface TableColumn {
   id: string;
   title: string;
@@ -197,6 +217,7 @@ export interface AppState {
   deletedValveIds?: string[];
   weeklyModuleData: WeeklyModuleData;
   weeklyTurnoData?: WeeklyTurnoData;
+  weeklyPlantHistory?: WeeklyPlantHistory;
   activeWeek: string;
   kpis: KpiCard[];
   columns: TableColumn[];

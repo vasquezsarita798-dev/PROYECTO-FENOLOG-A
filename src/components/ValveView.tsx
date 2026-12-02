@@ -1,5 +1,5 @@
 import React from 'react';
-import { createDefaultShoots } from '../data/defaults';
+import { createZeroShoots } from '../data/defaults';
 import type {
   FlushKey,
   GrowthRateBasis,
@@ -7,11 +7,13 @@ import type {
   NumericInput,
   PlantData,
   ValveData,
-  WeeklyModuleData,
+  WeeklyPlantHistory,
 } from '../types/phenology';
 import {
+  averageActiveFlushes,
   getDaysBetweenDates,
   getShootsAvg,
+  hasShootMeasurements,
   resolvePlantPreviousLengths,
   resolveValveTurno,
   toNumericValue,
@@ -23,7 +25,8 @@ interface ValveViewProps {
   currentValveIndex: number;
   selectedModuleFilter: string;
   isEditMode: boolean;
-  weeklyModuleData: WeeklyModuleData;
+  weeklyPlantHistory?: WeeklyPlantHistory;
+  defaultFundo?: string;
   activeWeek: string;
   fechaEvaluacion: string;
   fechaAnterior: string;
@@ -31,6 +34,7 @@ interface ValveViewProps {
   onFilterByModule: (mod: string) => void;
   onSelectValve: (idx: number) => void;
   onAddNewValve: () => void;
+  onClearAllValvesForNewDay: () => void;
   onDeleteValve: (idx: number) => void;
   onUpdateValveMeta: (
     vIdx: number,
@@ -64,7 +68,8 @@ export const ValveView: React.FC<ValveViewProps> = ({
   currentValveIndex,
   selectedModuleFilter,
   isEditMode,
-  weeklyModuleData,
+  weeklyPlantHistory = {},
+  defaultFundo = '',
   activeWeek,
   fechaEvaluacion,
   fechaAnterior,
@@ -72,6 +77,7 @@ export const ValveView: React.FC<ValveViewProps> = ({
   onFilterByModule,
   onSelectValve,
   onAddNewValve,
+  onClearAllValvesForNewDay,
   onDeleteValve,
   onUpdateValveMeta,
   onAddPlantToValve,
@@ -246,6 +252,15 @@ export const ValveView: React.FC<ValveViewProps> = ({
         >
           <i className="fa-solid fa-plus" /> Nueva Válvula
         </button>
+
+        <button
+          className="btn btn-sm btn-secondary"
+          style={{ whiteSpace: 'nowrap', color: '#b45309', borderColor: '#fcd34d', background: '#fffbeb' }}
+          onClick={onClearAllValvesForNewDay}
+          title="Guarda el historial semanal y limpia las válvulas actuales para iniciar una nueva jornada"
+        >
+          <i className="fa-solid fa-broom" /> Nueva Jornada
+        </button>
       </div>
 
       <div
@@ -397,7 +412,11 @@ export const ValveView: React.FC<ValveViewProps> = ({
 
       <div className="plants-valve-grid" id="plantsContainer">
         {currentValve?.plantas.map((plant, pIdx) => {
-          const flujo2 = plant.flujo2 || createDefaultShoots(25.0, 4.5);
+          const flujo2 = plant.flujo2 || createZeroShoots();
+          const hasF1Long = hasShootMeasurements(plant.flujo1, 'longitud');
+          const hasF2Long = hasShootMeasurements(flujo2, 'longitud');
+          const hasF3Long = hasShootMeasurements(plant.flujo3, 'longitud');
+
           const f1LongAvg = getShootsAvg(plant.flujo1, 'longitud');
           const f1DiamAvg = getShootsAvg(plant.flujo1, 'diametro');
           const f2LongAvg = getShootsAvg(flujo2, 'longitud');
@@ -405,23 +424,45 @@ export const ValveView: React.FC<ValveViewProps> = ({
           const f3LongAvg = getShootsAvg(plant.flujo3, 'longitud');
           const f3DiamAvg = getShootsAvg(plant.flujo3, 'diametro');
 
-          const plantLongAvg = +((f1LongAvg + f2LongAvg + f3LongAvg) / 3).toFixed(1);
-          const { prevF1, prevF2, prevF3, prevProm } = resolvePlantPreviousLengths(
-            plant,
-            currentValve.modulo || 'Módulo 1',
-            f1LongAvg,
-            f2LongAvg,
-            f3LongAvg,
-            weeklyModuleData,
-            activeWeek,
+          const plantLongAvg = averageActiveFlushes(
+            [f1LongAvg, f2LongAvg, f3LongAvg],
+            [hasF1Long, hasF2Long, hasF3Long],
           );
+          const {
+            prevF1,
+            prevF2,
+            prevF3,
+            prevProm,
+            hasPrevF1,
+            hasPrevF2,
+            hasPrevF3,
+            hasPrevData,
+          } = resolvePlantPreviousLengths(plant, {
+            fundo: currentValve.fundo || defaultFundo,
+            modulo: currentValve.modulo || '1',
+            turno: resolveValveTurno(currentValve, masterCatalog),
+            valvula: currentValve.nombre,
+            weeklyPlantHistory,
+            activeWeek,
+          });
 
           const effectiveDays = diasTranscurridos > 0 ? diasTranscurridos : plant.dias || 0;
-          const tasaF1 = effectiveDays > 0 ? +((f1LongAvg - prevF1) / effectiveDays).toFixed(2) : 0;
-          const tasaF2 = effectiveDays > 0 ? +((f2LongAvg - prevF2) / effectiveDays).toFixed(2) : 0;
-          const tasaF3 = effectiveDays > 0 ? +((f3LongAvg - prevF3) / effectiveDays).toFixed(2) : 0;
+          const tasaF1 =
+            effectiveDays > 0 && hasPrevF1 && hasF1Long
+              ? +((f1LongAvg - prevF1) / effectiveDays).toFixed(2)
+              : 0;
+          const tasaF2 =
+            effectiveDays > 0 && hasPrevF2 && hasF2Long
+              ? +((f2LongAvg - prevF2) / effectiveDays).toFixed(2)
+              : 0;
+          const tasaF3 =
+            effectiveDays > 0 && hasPrevF3 && hasF3Long
+              ? +((f3LongAvg - prevF3) / effectiveDays).toFixed(2)
+              : 0;
           const tasaGlobal =
-            effectiveDays > 0 ? +((plantLongAvg - prevProm) / effectiveDays).toFixed(2) : 0;
+            effectiveDays > 0 && hasPrevData && (hasF1Long || hasF2Long || hasF3Long)
+              ? +((plantLongAvg - prevProm) / effectiveDays).toFixed(2)
+              : 0;
 
           let tasaCrec = tasaGlobal;
           if (growthRateBasis === 'flujo1') tasaCrec = tasaF1;
@@ -429,16 +470,16 @@ export const ValveView: React.FC<ValveViewProps> = ({
           else if (growthRateBasis === 'flujo3') tasaCrec = tasaF3;
 
           const totalBrotes =
-            (plant.cant_flujo1 !== undefined ? toNumericValue(plant.cant_flujo1, 0) : 5) +
-            (plant.cant_flujo2 !== undefined ? toNumericValue(plant.cant_flujo2, 0) : 5) +
-            (plant.cant_flujo3 !== undefined ? toNumericValue(plant.cant_flujo3, 0) : 5);
+            toNumericValue(plant.cant_flujo1, 0) +
+            toNumericValue(plant.cant_flujo2, 0) +
+            toNumericValue(plant.cant_flujo3, 0);
 
           const displayPrevF1 =
-            plant.prev_long_f1 !== undefined ? plant.prev_long_f1 : prevF1 === 0 ? '' : prevF1;
+            plant.prev_long_f1 !== undefined ? plant.prev_long_f1 : hasPrevF1 ? prevF1 : '';
           const displayPrevF2 =
-            plant.prev_long_f2 !== undefined ? plant.prev_long_f2 : prevF2 === 0 ? '' : prevF2;
+            plant.prev_long_f2 !== undefined ? plant.prev_long_f2 : hasPrevF2 ? prevF2 : '';
           const displayPrevF3 =
-            plant.prev_long_f3 !== undefined ? plant.prev_long_f3 : prevF3 === 0 ? '' : prevF3;
+            plant.prev_long_f3 !== undefined ? plant.prev_long_f3 : hasPrevF3 ? prevF3 : '';
 
           return (
             <div key={plant.id + '-' + pIdx} className="plant-evaluation-card">
@@ -663,7 +704,7 @@ export const ValveView: React.FC<ValveViewProps> = ({
                         textAlign: 'center',
                         background: '#ffffff',
                       }}
-                      value={plant.cant_flujo1 !== undefined ? plant.cant_flujo1 : 5}
+                      value={plant.cant_flujo1 ?? ''}
                       onChange={(e) =>
                         onUpdatePlantField(pIdx, 'cant_flujo1', parseIntInput(e.target.value))
                       }
@@ -793,7 +834,7 @@ export const ValveView: React.FC<ValveViewProps> = ({
                         textAlign: 'center',
                         background: '#ffffff',
                       }}
-                      value={plant.cant_flujo2 !== undefined ? plant.cant_flujo2 : 5}
+                      value={plant.cant_flujo2 ?? ''}
                       onChange={(e) =>
                         onUpdatePlantField(pIdx, 'cant_flujo2', parseIntInput(e.target.value))
                       }
@@ -923,7 +964,7 @@ export const ValveView: React.FC<ValveViewProps> = ({
                         textAlign: 'center',
                         background: '#ffffff',
                       }}
-                      value={plant.cant_flujo3 !== undefined ? plant.cant_flujo3 : 5}
+                      value={plant.cant_flujo3 ?? ''}
                       onChange={(e) =>
                         onUpdatePlantField(pIdx, 'cant_flujo3', parseIntInput(e.target.value))
                       }

@@ -6,10 +6,12 @@ import type {
   TableColumn,
   ValveData,
   WeeklyModuleData,
+  WeeklyPlantHistory,
   WeeklyTurnoData,
 } from '../types/phenology';
 import {
   buildGrowthRateComparisonMatrix,
+  filterValvesWithInputData,
   getFlattenedPlantRows,
   resolveValveTurno,
 } from './calculations';
@@ -41,29 +43,38 @@ export function exportToExcel(
   growthRateBasis: GrowthRateBasis,
   evaluador = '',
   fundo = '',
-): void {
+  weeklyPlantHistory: WeeklyPlantHistory = {},
+): number {
+  const enteredValves = filterValvesWithInputData(valvesData);
+  if (enteredValves.length === 0) {
+    return 0;
+  }
+
   const flatRows = getFlattenedPlantRows(valvesData, {
     weeklyModuleData,
+    weeklyPlantHistory,
     activeWeek,
     fechaEvaluacion,
     fechaAnterior,
     growthRateBasis,
     masterCatalog,
+    defaultFundo: fundo,
+    onlyWithInput: true,
   });
 
-  // 1. Hoja Principal Detallada (orden solicitado completo: cabecera, planta, estados y 1er/2do/3er flujo)
+  // 1. Hoja Principal Detallada (solo válvulas y plantas con información ingresada)
   const wsShootsData: Record<string, string | number | undefined>[] = [];
-  valvesData.forEach((v) => {
+  enteredValves.forEach(({ valve: v, plants }) => {
     const fechaHoraSubida = formatUploadDateTime(v.submittedAt, v.updatedAt);
     const valveEvaluador = v.evaluador || evaluador || '';
     const valveFundo = v.fundo || fundo || '';
     const valveTurno = v.turno || resolveValveTurno(v, masterCatalog);
 
-    v.plantas.forEach((p) => {
+    plants.forEach(({ plant: p }) => {
       const f2 = p.flujo2 || createZeroShoots();
-      const cantF1 = p.cant_flujo1 !== undefined ? p.cant_flujo1 : 5;
-      const cantF2 = p.cant_flujo2 !== undefined ? p.cant_flujo2 : 5;
-      const cantF3 = p.cant_flujo3 !== undefined ? p.cant_flujo3 : 5;
+      const cantF1 = p.cant_flujo1 ?? '';
+      const cantF2 = p.cant_flujo2 ?? '';
+      const cantF3 = p.cant_flujo3 ?? '';
 
       wsShootsData.push({
         Fecha_Hora_Subida: fechaHoraSubida,
@@ -135,7 +146,11 @@ export function exportToExcel(
       Semana: activeWeek,
     };
     currentColumns.forEach((c) => {
-      rowObj[c.title] = r[c.id] ?? '';
+      if (c.id === 'prev_long_prom' && !r.has_prev_long) {
+        rowObj[c.title] = '';
+      } else {
+        rowObj[c.title] = r[c.id] ?? '';
+      }
     });
     return rowObj;
   });
@@ -152,6 +167,19 @@ export function exportToExcel(
     if (idx === 0) {
       avgRow[c.title] = 'PROMEDIO GENERAL';
     } else if (c.calcAvg && flatRows.length > 0) {
+      if (c.id === 'prev_long_prom') {
+        const rowsWithPrev = flatRows.filter((r) => Boolean(r.has_prev_long));
+        if (rowsWithPrev.length === 0) {
+          avgRow[c.title] = '-';
+        } else {
+          const sumPrev = rowsWithPrev.reduce(
+            (acc, r) => acc + (parseFloat(String(r[c.id])) || 0),
+            0,
+          );
+          avgRow[c.title] = +(sumPrev / rowsWithPrev.length).toFixed(1);
+        }
+        return;
+      }
       let sum = 0;
       flatRows.forEach((r) => {
         sum += parseFloat(String(r[c.id])) || 0;
@@ -192,7 +220,7 @@ export function exportToExcel(
 
   // 4. Hoja Comparativa Tasa de Crecimiento por Módulo y Semana
   const { weeks, rows: rateRows } = buildGrowthRateComparisonMatrix(
-    valvesData,
+    enteredValves.map((e) => e.valve),
     masterCatalog,
     weeklyModuleData,
     weeklyTurnoData,
@@ -249,4 +277,6 @@ export function exportToExcel(
   } catch {
     XLSX.writeFile(wb, fileName);
   }
+
+  return wsShootsData.length;
 }

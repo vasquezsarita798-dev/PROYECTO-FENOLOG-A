@@ -5,6 +5,7 @@ import type {
   MasterCatalogItem,
   ValveData,
   WeeklyModuleData,
+  WeeklyPlantHistory,
   WeeklyTurnoData,
 } from '../types/phenology';
 import { computeSegmentedKpis } from '../utils/calculations';
@@ -15,6 +16,8 @@ interface KpisSectionProps {
   masterCatalog: MasterCatalogItem[];
   weeklyModuleData: WeeklyModuleData;
   weeklyTurnoData: WeeklyTurnoData;
+  weeklyPlantHistory?: WeeklyPlantHistory;
+  defaultFundo?: string;
   weeklyDates: Record<string, string>;
   activeWeek: string;
   fechaEvaluacion: string;
@@ -38,6 +41,8 @@ export const KpisSection: React.FC<KpisSectionProps> = ({
   masterCatalog,
   weeklyModuleData,
   weeklyTurnoData,
+  weeklyPlantHistory = {},
+  defaultFundo = '',
   weeklyDates,
   activeWeek,
   fechaEvaluacion,
@@ -66,6 +71,7 @@ export const KpisSection: React.FC<KpisSectionProps> = ({
         masterCatalog,
         weeklyModuleData,
         weeklyTurnoData,
+        weeklyPlantHistory,
         weeklyDates,
         activeWeek,
         fechaEvaluacion,
@@ -74,6 +80,7 @@ export const KpisSection: React.FC<KpisSectionProps> = ({
         filterWeek,
         filterModulo,
         filterTurno,
+        defaultFundo,
       }),
     [
       kpis,
@@ -81,6 +88,7 @@ export const KpisSection: React.FC<KpisSectionProps> = ({
       masterCatalog,
       weeklyModuleData,
       weeklyTurnoData,
+      weeklyPlantHistory,
       weeklyDates,
       activeWeek,
       fechaEvaluacion,
@@ -89,6 +97,7 @@ export const KpisSection: React.FC<KpisSectionProps> = ({
       filterWeek,
       filterModulo,
       filterTurno,
+      defaultFundo,
     ],
   );
 

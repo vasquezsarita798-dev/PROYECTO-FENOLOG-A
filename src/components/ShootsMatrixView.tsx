@@ -1,5 +1,5 @@
 import React from 'react';
-import { createDefaultShoots } from '../data/defaults';
+import { createZeroShoots } from '../data/defaults';
 import type { FlushKey, NumericInput, ValveData } from '../types/phenology';
 
 interface ShootsMatrixViewProps {
@@ -125,7 +125,7 @@ export const ShootsMatrixView: React.FC<ShootsMatrixViewProps> = ({
           <tbody id="shootsFullTableBody">
             {valvesData.map((v, vIdx) =>
               v.plantas.map((p, pIdx) => {
-                const f2 = p.flujo2 || createDefaultShoots(25.0, 4.5);
+                const f2 = p.flujo2 || createZeroShoots();
                 return (
                   <tr key={`${v.id}-${vIdx}-${p.id}-${pIdx}`}>
                     <td style={{ fontWeight: 700, background: '#f8fafc' }}>{v.modulo}</td>

@@ -17,8 +17,8 @@ import { ShootsMatrixView } from './components/ShootsMatrixView';
 import { TopActionBar } from './components/TopActionBar';
 import { ValveView } from './components/ValveView';
 import {
-  createDefaultShoots,
   createZeroPlant,
+  createZeroShoots,
   DEFAULT_CHECKLIST,
   DEFAULT_COLUMNS,
   DEFAULT_HEADER_METADATA,
@@ -37,6 +37,7 @@ import {
   getActiveFirebaseApiKey,
   hasConfiguredFirebaseKey,
   initFirestoreClient,
+  loadHistoricalWeeksFromFirestore,
   reloadStateFromFirestore,
   saveStateToFirestore,
   subscribeToEvaluationDoc,
@@ -55,14 +56,17 @@ import type {
   ValveData,
   ViewMode,
   WeeklyModuleData,
+  WeeklyPlantHistory,
 } from './types/phenology';
 import {
   addDaysToYmd,
   calculateMetricsAndWeeklyUpdate,
+  extractPlantHistoryFromValves,
   getAutoCatalogMatch,
   getPreviousWeekKey,
   getShootsAvg,
   getSortedWeekKeys,
+  hasShootMeasurements,
   normalizeMasterCatalog,
   normalizeModuleNumber,
   normalizeTurnoNumber,
@@ -75,6 +79,23 @@ import {
   resolveValveTurno,
 } from './utils/calculations';
 import { exportToExcel } from './utils/excelExport';
+
+function mergeWeeklyPlantHistory(
+  base?: WeeklyPlantHistory,
+  incoming?: WeeklyPlantHistory,
+): WeeklyPlantHistory {
+  const result: WeeklyPlantHistory = {};
+  const addFrom = (src?: WeeklyPlantHistory) => {
+    if (!src) return;
+    Object.entries(src).forEach(([week, entries]) => {
+      const nw = normalizeWeekKey(week);
+      result[nw] = { ...(result[nw] || {}), ...(entries || {}) };
+    });
+  };
+  addFrom(base);
+  addFrom(incoming);
+  return result;
+}
 
 function ensureRequiredColumns(columns: TableColumn[]): TableColumn[] {
   let next = [...columns];
@@ -150,18 +171,25 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
           ? parsed.kpis
           : JSON.parse(JSON.stringify(DEFAULT_KPIS));
 
-      const { updatedWeeklyData, updatedWeeklyTurnoData, updatedKpis } =
-        calculateMetricsAndWeeklyUpdate(
-          valves,
-          weekly,
-          activeWeek,
-          kpis,
-          fechaEvaluacion,
-          fechaAnterior,
-          growthRateBasis,
-          weeklyTurno,
-          catalog,
-        );
+      const fundoVal = parsed.fundo || DEFAULT_HEADER_METADATA.fundo;
+      const {
+        updatedWeeklyData,
+        updatedWeeklyTurnoData,
+        updatedWeeklyPlantHistory,
+        updatedKpis,
+      } = calculateMetricsAndWeeklyUpdate(
+        valves,
+        weekly,
+        activeWeek,
+        kpis,
+        fechaEvaluacion,
+        fechaAnterior,
+        growthRateBasis,
+        weeklyTurno,
+        catalog,
+        parsed.weeklyPlantHistory || {},
+        fundoVal,
+      );
 
       const firstValve = valves[0];
       if (
@@ -178,7 +206,7 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
       return {
         companyTitle: parsed.companyTitle || DEFAULT_HEADER_METADATA.companyTitle,
         reportTitle: parsed.reportTitle || DEFAULT_HEADER_METADATA.reportTitle,
-        fundo: parsed.fundo || DEFAULT_HEADER_METADATA.fundo,
+        fundo: fundoVal,
         modulo: firstValve ? firstValve.modulo : normalizeModuleNumber(parsed.modulo),
         turno: firstValve
           ? firstValve.turno !== undefined
@@ -197,6 +225,7 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
         valves,
         weeklyModuleData: updatedWeeklyData,
         weeklyTurnoData: updatedWeeklyTurnoData,
+        weeklyPlantHistory: updatedWeeklyPlantHistory,
         activeWeek,
         kpis: updatedKpis,
         columns:
@@ -223,18 +252,24 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
   const valves: ValveData[] = JSON.parse(JSON.stringify(DEFAULT_VALVES_DATA));
   const weekly: WeeklyModuleData = JSON.parse(JSON.stringify(DEFAULT_WEEKLY_MODULE_DATA));
   const kpis: KpiCard[] = JSON.parse(JSON.stringify(DEFAULT_KPIS));
-  const { updatedWeeklyData, updatedWeeklyTurnoData, updatedKpis } =
-    calculateMetricsAndWeeklyUpdate(
-      valves,
-      weekly,
-      '47',
-      kpis,
-      DEFAULT_HEADER_METADATA.fechaEvaluacion,
-      DEFAULT_HEADER_METADATA.fechaAnterior,
-      DEFAULT_HEADER_METADATA.growthRateBasis,
-      {},
-      catalog,
-    );
+  const {
+    updatedWeeklyData,
+    updatedWeeklyTurnoData,
+    updatedWeeklyPlantHistory,
+    updatedKpis,
+  } = calculateMetricsAndWeeklyUpdate(
+    valves,
+    weekly,
+    '47',
+    kpis,
+    DEFAULT_HEADER_METADATA.fechaEvaluacion,
+    DEFAULT_HEADER_METADATA.fechaAnterior,
+    DEFAULT_HEADER_METADATA.growthRateBasis,
+    {},
+    catalog,
+    {},
+    DEFAULT_HEADER_METADATA.fundo,
+  );
 
   return {
     ...DEFAULT_HEADER_METADATA,
@@ -243,6 +278,7 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
     valves,
     weeklyModuleData: updatedWeeklyData,
     weeklyTurnoData: updatedWeeklyTurnoData,
+    weeklyPlantHistory: updatedWeeklyPlantHistory,
     activeWeek: '47',
     kpis: updatedKpis,
     columns: JSON.parse(JSON.stringify(DEFAULT_COLUMNS)),
@@ -456,18 +492,30 @@ export default function App() {
       const growthRateBasis = remote.growthRateBasis || prev.growthRateBasis;
       const kpis = remote.kpis && remote.kpis.length > 0 ? remote.kpis : prev.kpis;
 
-      const { updatedWeeklyData, updatedWeeklyTurnoData, updatedKpis } =
-        calculateMetricsAndWeeklyUpdate(
-          valves,
-          weekly,
-          activeWeek,
-          kpis,
-          fechaEvaluacion,
-          fechaAnterior,
-          growthRateBasis,
-          weeklyTurno,
-          masterCatalogRef.current,
-        );
+      const mergedFundo = remote.fundo || prev.fundo;
+      const mergedPlantHistory = mergeWeeklyPlantHistory(
+        prev.weeklyPlantHistory,
+        remote.weeklyPlantHistory,
+      );
+
+      const {
+        updatedWeeklyData,
+        updatedWeeklyTurnoData,
+        updatedWeeklyPlantHistory,
+        updatedKpis,
+      } = calculateMetricsAndWeeklyUpdate(
+        valves,
+        weekly,
+        activeWeek,
+        kpis,
+        fechaEvaluacion,
+        fechaAnterior,
+        growthRateBasis,
+        weeklyTurno,
+        masterCatalogRef.current,
+        mergedPlantHistory,
+        mergedFundo,
+      );
 
       const safeIdx =
         currentValveIndexRef.current >= 0 && currentValveIndexRef.current < valves.length
@@ -489,7 +537,7 @@ export default function App() {
         ...prev,
         companyTitle: remote.companyTitle || prev.companyTitle,
         reportTitle: remote.reportTitle || prev.reportTitle,
-        fundo: remote.fundo || prev.fundo,
+        fundo: mergedFundo,
         modulo: activeValve ? activeValve.modulo : normalizeModuleNumber(remote.modulo || prev.modulo),
         turno: activeValve
           ? activeValve.turno !== undefined
@@ -509,6 +557,7 @@ export default function App() {
         deletedValveIds,
         weeklyModuleData: updatedWeeklyData,
         weeklyTurnoData: updatedWeeklyTurnoData,
+        weeklyPlantHistory: updatedWeeklyPlantHistory,
         activeWeek,
         kpis: updatedKpis,
         columns:
@@ -544,7 +593,7 @@ export default function App() {
     [buildMergedState],
   );
 
-  // Initialize Firestore & realtime listener on mount + flush on mobile app switch/lock
+  // Initialize Firestore & realtime listener on mount + load historical weeks + flush on leave
   useEffect(() => {
     const init = initFirestoreClient();
     setFirestoreOnline(init.online);
@@ -562,6 +611,44 @@ export default function App() {
         setFirestoreStatusText(text);
       },
     );
+
+    if (init.db) {
+      void loadHistoricalWeeksFromFirestore(
+        masterCatalogRef.current,
+        latestStateRef.current.fundo,
+      ).then((hist) => {
+        if (Object.keys(hist).length > 0) {
+          setAppState((prev) => {
+            const mergedHistory = mergeWeeklyPlantHistory(hist, prev.weeklyPlantHistory);
+            const {
+              updatedWeeklyData,
+              updatedWeeklyTurnoData,
+              updatedWeeklyPlantHistory,
+              updatedKpis,
+            } = calculateMetricsAndWeeklyUpdate(
+              prev.valves,
+              prev.weeklyModuleData,
+              prev.activeWeek,
+              prev.kpis,
+              prev.fechaEvaluacion,
+              prev.fechaAnterior,
+              prev.growthRateBasis,
+              prev.weeklyTurnoData || {},
+              masterCatalogRef.current,
+              mergedHistory,
+              prev.fundo,
+            );
+            return {
+              ...prev,
+              weeklyModuleData: updatedWeeklyData,
+              weeklyTurnoData: updatedWeeklyTurnoData,
+              weeklyPlantHistory: updatedWeeklyPlantHistory,
+              kpis: updatedKpis,
+            };
+          });
+        }
+      });
+    }
 
     const flushOnLeave = () => {
       if (saveTimeoutRef.current || dirtyValveIdsRef.current.size > 0 || fullValveSyncPendingRef.current) {
@@ -591,22 +678,29 @@ export default function App() {
       setAppState((prev) => {
         let next = updater(prev);
         if (recalculate) {
-          const { updatedWeeklyData, updatedWeeklyTurnoData, updatedKpis } =
-            calculateMetricsAndWeeklyUpdate(
-              next.valves,
-              next.weeklyModuleData,
-              next.activeWeek,
-              next.kpis,
-              next.fechaEvaluacion,
-              next.fechaAnterior,
-              next.growthRateBasis,
-              next.weeklyTurnoData || {},
-              masterCatalogRef.current,
-            );
+          const {
+            updatedWeeklyData,
+            updatedWeeklyTurnoData,
+            updatedWeeklyPlantHistory,
+            updatedKpis,
+          } = calculateMetricsAndWeeklyUpdate(
+            next.valves,
+            next.weeklyModuleData,
+            next.activeWeek,
+            next.kpis,
+            next.fechaEvaluacion,
+            next.fechaAnterior,
+            next.growthRateBasis,
+            next.weeklyTurnoData || {},
+            masterCatalogRef.current,
+            next.weeklyPlantHistory || {},
+            next.fundo,
+          );
           next = {
             ...next,
             weeklyModuleData: updatedWeeklyData,
             weeklyTurnoData: updatedWeeklyTurnoData,
+            weeklyPlantHistory: updatedWeeklyPlantHistory,
             kpis: updatedKpis,
           };
         }
@@ -919,18 +1013,24 @@ export default function App() {
       const nextValves = [...updatedExistingValves, newValve];
       const nextIdx = nextValves.length - 1;
 
-      const { updatedWeeklyData, updatedWeeklyTurnoData, updatedKpis } =
-        calculateMetricsAndWeeklyUpdate(
-          nextValves,
-          prev.weeklyModuleData,
-          prev.activeWeek,
-          prev.kpis,
-          prev.fechaEvaluacion,
-          prev.fechaAnterior,
-          prev.growthRateBasis,
-          prev.weeklyTurnoData || {},
-          masterCatalogRef.current,
-        );
+      const {
+        updatedWeeklyData,
+        updatedWeeklyTurnoData,
+        updatedWeeklyPlantHistory,
+        updatedKpis,
+      } = calculateMetricsAndWeeklyUpdate(
+        nextValves,
+        prev.weeklyModuleData,
+        prev.activeWeek,
+        prev.kpis,
+        prev.fechaEvaluacion,
+        prev.fechaAnterior,
+        prev.growthRateBasis,
+        prev.weeklyTurnoData || {},
+        masterCatalogRef.current,
+        prev.weeklyPlantHistory || {},
+        prev.fundo,
+      );
 
       const nextState: AppState = {
         ...prev,
@@ -941,6 +1041,7 @@ export default function App() {
         valves: nextValves,
         weeklyModuleData: updatedWeeklyData,
         weeklyTurnoData: updatedWeeklyTurnoData,
+        weeklyPlantHistory: updatedWeeklyPlantHistory,
         kpis: updatedKpis,
       };
 
@@ -1031,7 +1132,7 @@ export default function App() {
         if (vi !== vIdx) return v;
         const plantas = v.plantas.map((p, pi) => {
           if (pi !== pIdx) return p;
-          const baseFlush = p[flushKey] || createDefaultShoots(25.0, 4.5);
+          const baseFlush = p[flushKey] || createZeroShoots();
           const updatedFlush = baseFlush.map((shoot, si) =>
             si === bIdx ? { ...shoot, [prop]: value } : shoot,
           );
@@ -1057,10 +1158,15 @@ export default function App() {
       const cleanDigits = value.replace(/\D+/g, '');
       const valves = prev.valves.map((v, vi) => {
         if (vi !== vIdx) return v;
-        if (colId === 'modulo') return { ...v, modulo: cleanDigits, updatedAt: now };
-        if (colId === 'turno') return { ...v, turno: cleanDigits, updatedAt: now };
-        if (colId === 'variedad') return { ...v, variedad: value, updatedAt: now };
-        if (colId === 'valvula') return { ...v, nombre: cleanDigits, updatedAt: now };
+        const baseStamp = {
+          evaluador: prev.evaluador || v.evaluador,
+          fundo: prev.fundo || v.fundo,
+          updatedAt: now,
+        };
+        if (colId === 'modulo') return { ...v, ...baseStamp, modulo: cleanDigits };
+        if (colId === 'turno') return { ...v, ...baseStamp, turno: cleanDigits };
+        if (colId === 'variedad') return { ...v, ...baseStamp, variedad: value };
+        if (colId === 'valvula') return { ...v, ...baseStamp, nombre: cleanDigits };
 
         const trimmed = value.trim();
         const isEmpty = trimmed === '';
@@ -1110,7 +1216,7 @@ export default function App() {
             },
           };
         });
-        return { ...v, updatedAt: now, plantas };
+        return { ...v, ...baseStamp, plantas };
       });
 
       if (
@@ -1133,6 +1239,65 @@ export default function App() {
     }
     const idx = appState.valves.findIndex((v) => v.modulo === modVal);
     if (idx !== -1) handleSelectValve(idx);
+  };
+
+  const handleClearAllValvesForNewDay = () => {
+    setDialogRequest({
+      mode: 'confirm',
+      title: 'Iniciar Nueva Jornada Limpia',
+      message:
+        'Se guardará el historial de longitudes anteriores para cálculos futuros y se limpiará la lista actual a 1 válvula vacía, de modo que el Excel solo registre lo nuevo que ingreses hoy. ¿Continuar?',
+      onConfirm: async () => {
+        const prev = latestStateRef.current;
+        const normActive = normalizeWeekKey(prev.activeWeek);
+        const archivedEntries = extractPlantHistoryFromValves(
+          prev.valves,
+          masterCatalogRef.current,
+          prev.fundo,
+          prev.fechaEvaluacion,
+        );
+        const updatedHistory = mergeWeeklyPlantHistory(prev.weeklyPlantHistory, {
+          [normActive]: archivedEntries,
+        });
+
+        const nowMs = Date.now();
+        const freshValve: ValveData = {
+          id: `V-01-${nowMs}`,
+          nombre: '01',
+          modulo: '1',
+          turno: '1',
+          fundo: prev.fundo || DEFAULT_HEADER_METADATA.fundo,
+          variedad: 'Ventura',
+          evaluador: prev.evaluador,
+          updatedAt: nowMs,
+          plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
+        };
+
+        const deletedValveIds = Array.from(
+          new Set([...(prev.deletedValveIds || []), ...prev.valves.map((v) => v.id)]),
+        );
+        dirtyValveIdsRef.current.clear();
+        fullValveSyncPendingRef.current = true;
+
+        const nextState: AppState = {
+          ...prev,
+          modulo: '1',
+          turno: '1',
+          valvula: '01',
+          variedad: 'Ventura',
+          valves: [freshValve],
+          deletedValveIds,
+          weeklyPlantHistory: updatedHistory,
+        };
+
+        setAppState(nextState);
+        setCurrentValveIndex(0);
+        setSelectedModuleFilter('ALL');
+        setLastSubmissionNotice(null);
+        await persistStateImmediately(nextState, true);
+        notify('Lista limpiada para nueva jornada. El Excel ahora solo registrará lo que ingreses.');
+      },
+    });
   };
 
   const handleChangeActiveWeek = (weekName: string) => {
@@ -1170,15 +1335,32 @@ export default function App() {
         const evalDate = (secondary || '').trim() || suggestedDate;
 
         updateStateAndPersist((prev) => {
+          const prevWeekKey = normalizeWeekKey(prev.activeWeek);
+          const outgoingEntries = extractPlantHistoryFromValves(
+            prev.valves,
+            masterCatalogRef.current,
+            prev.fundo,
+            prev.fechaEvaluacion,
+          );
+          const mergedHistory = mergeWeeklyPlantHistory(prev.weeklyPlantHistory, {
+            [prevWeekKey]: outgoingEntries,
+          });
+
           const snapshottedValves = prev.valves.map((v) => ({
             ...v,
             plantas: v.plantas.map((p) => {
-              const flujo2 = p.flujo2 || createDefaultShoots(25.0, 4.5);
+              const flujo2 = p.flujo2 || createZeroShoots();
               return {
                 ...p,
-                prev_long_f1: getShootsAvg(p.flujo1, 'longitud'),
-                prev_long_f2: getShootsAvg(flujo2, 'longitud'),
-                prev_long_f3: getShootsAvg(p.flujo3, 'longitud'),
+                prev_long_f1: hasShootMeasurements(p.flujo1, 'longitud')
+                  ? getShootsAvg(p.flujo1, 'longitud')
+                  : p.prev_long_f1,
+                prev_long_f2: hasShootMeasurements(flujo2, 'longitud')
+                  ? getShootsAvg(flujo2, 'longitud')
+                  : p.prev_long_f2,
+                prev_long_f3: hasShootMeasurements(p.flujo3, 'longitud')
+                  ? getShootsAvg(p.flujo3, 'longitud')
+                  : p.prev_long_f3,
               };
             }),
           }));
@@ -1186,6 +1368,7 @@ export default function App() {
           return {
             ...prev,
             valves: snapshottedValves,
+            weeklyPlantHistory: mergedHistory,
             activeWeek: wName,
             semana: wName,
             fechaAnterior: prev.fechaEvaluacion,
@@ -1421,7 +1604,7 @@ export default function App() {
         }
       }
 
-      exportToExcel(
+      const exportedRows = exportToExcel(
         stateForExport.valves,
         stateForExport.columns,
         stateForExport.weeklyModuleData,
@@ -1434,8 +1617,13 @@ export default function App() {
         stateForExport.growthRateBasis,
         stateForExport.evaluador,
         stateForExport.fundo,
+        stateForExport.weeklyPlantHistory || {},
       );
-      notify('Archivo Excel (.xlsx) descargado correctamente.');
+      if (exportedRows === 0) {
+        notify('Aún no hay válvulas o plantas con datos ingresados para exportar al Excel.');
+      } else {
+        notify(`Archivo Excel (.xlsx) descargado con ${exportedRows} fila(s) ingresadas.`);
+      }
     } catch (err) {
       console.error('Error al exportar a Excel:', err);
       notify('Ocurrió un inconveniente al generar el archivo Excel.');
@@ -1572,7 +1760,8 @@ export default function App() {
             currentValveIndex={currentValveIndex}
             selectedModuleFilter={selectedModuleFilter}
             isEditMode={isEditMode}
-            weeklyModuleData={appState.weeklyModuleData}
+            weeklyPlantHistory={appState.weeklyPlantHistory || {}}
+            defaultFundo={appState.fundo}
             activeWeek={appState.activeWeek}
             fechaEvaluacion={appState.fechaEvaluacion}
             fechaAnterior={appState.fechaAnterior}
@@ -1580,6 +1769,7 @@ export default function App() {
             onFilterByModule={handleFilterValvesByModule}
             onSelectValve={handleSelectValve}
             onAddNewValve={handleAddNewValve}
+            onClearAllValvesForNewDay={handleClearAllValvesForNewDay}
             onDeleteValve={handleDeleteValve}
             onUpdateValveMeta={handleUpdateValveMeta}
             onAddPlantToValve={handleAddPlantToCurrentValve}
@@ -1601,6 +1791,9 @@ export default function App() {
             valvesData={appState.valves}
             currentColumns={appState.columns}
             weeklyModuleData={appState.weeklyModuleData}
+            weeklyPlantHistory={appState.weeklyPlantHistory || {}}
+            masterCatalog={masterCatalog}
+            defaultFundo={appState.fundo}
             activeWeek={appState.activeWeek}
             fechaEvaluacion={appState.fechaEvaluacion}
             fechaAnterior={appState.fechaAnterior}
@@ -1669,6 +1862,8 @@ export default function App() {
           masterCatalog={masterCatalog}
           weeklyModuleData={appState.weeklyModuleData}
           weeklyTurnoData={appState.weeklyTurnoData || {}}
+          weeklyPlantHistory={appState.weeklyPlantHistory || {}}
+          defaultFundo={appState.fundo}
           weeklyDates={appState.weeklyDates}
           activeWeek={appState.activeWeek}
           fechaEvaluacion={appState.fechaEvaluacion}

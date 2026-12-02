@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   getFirestore,
   initializeFirestore,
   onSnapshot,
@@ -15,7 +16,13 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { STORAGE_KEY_APIKEY } from '../data/defaults';
-import type { AppState } from '../types/phenology';
+import type {
+  AppState,
+  MasterCatalogItem,
+  ValveData,
+  WeeklyPlantHistory,
+} from '../types/phenology';
+import { extractPlantHistoryFromValves, normalizeWeekKey } from '../utils/calculations';
 
 export const DEFAULT_FIREBASE_CONFIG = {
   apiKey: 'AIzaSyAHa7VagCe3BNRkJSh3SNgfYzCRF64KBMQ',
@@ -243,6 +250,60 @@ export async function reloadStateFromFirestore(): Promise<{
       exists: false,
       error: e instanceof Error ? e.message : 'Error desconocido al consultar Firestore',
     };
+  }
+}
+
+export async function loadHistoricalWeeksFromFirestore(
+  masterCatalog: MasterCatalogItem[] = [],
+  defaultFundo = '',
+): Promise<WeeklyPlantHistory> {
+  if (!firestoreDb) return {};
+  try {
+    const colRef = collection(firestoreDb, 'evaluaciones_historicas');
+    const snap = await getDocs(colRef);
+    const history: WeeklyPlantHistory = {};
+
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as {
+        semana?: string;
+        fecha?: string;
+        fundo?: string;
+        valves?: ValveData[];
+        valvesById?: Record<string, ValveData>;
+      };
+      const weekKey = normalizeWeekKey(data.semana || docSnap.id);
+      const map = new Map<string, ValveData>();
+      (data.valves || []).forEach((v) => {
+        if (v && v.id) map.set(v.id, v);
+      });
+      Object.entries(data.valvesById || {}).forEach(([id, v]) => {
+        if (!v) return;
+        const existing = map.get(id);
+        if (!existing || (v.updatedAt || 0) >= (existing.updatedAt || 0)) {
+          map.set(id, v);
+        }
+      });
+      const weekValves = Array.from(map.values());
+      if (weekValves.length === 0) return;
+
+      const entries = extractPlantHistoryFromValves(
+        weekValves,
+        masterCatalog,
+        data.fundo || defaultFundo,
+        data.fecha,
+      );
+      if (Object.keys(entries).length > 0) {
+        history[weekKey] = {
+          ...(history[weekKey] || {}),
+          ...entries,
+        };
+      }
+    });
+
+    return history;
+  } catch (err) {
+    console.warn('No se pudieron cargar semanas históricas:', err);
+    return {};
   }
 }
 

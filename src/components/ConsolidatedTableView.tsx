@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import type {
   GrowthRateBasis,
+  MasterCatalogItem,
   TableColumn,
   ValveData,
   WeeklyModuleData,
+  WeeklyPlantHistory,
 } from '../types/phenology';
 import { getFlattenedPlantRows } from '../utils/calculations';
 
@@ -11,6 +13,9 @@ interface ConsolidatedTableViewProps {
   valvesData: ValveData[];
   currentColumns: TableColumn[];
   weeklyModuleData: WeeklyModuleData;
+  weeklyPlantHistory?: WeeklyPlantHistory;
+  masterCatalog?: MasterCatalogItem[];
+  defaultFundo?: string;
   activeWeek: string;
   fechaEvaluacion: string;
   fechaAnterior: string;
@@ -30,6 +35,9 @@ export const ConsolidatedTableView: React.FC<ConsolidatedTableViewProps> = ({
   valvesData,
   currentColumns,
   weeklyModuleData,
+  weeklyPlantHistory = {},
+  masterCatalog = [],
+  defaultFundo = '',
   activeWeek,
   fechaEvaluacion,
   fechaAnterior,
@@ -50,12 +58,25 @@ export const ConsolidatedTableView: React.FC<ConsolidatedTableViewProps> = ({
     () =>
       getFlattenedPlantRows(valvesData, {
         weeklyModuleData,
+        weeklyPlantHistory,
         activeWeek,
         fechaEvaluacion,
         fechaAnterior,
         growthRateBasis,
+        masterCatalog,
+        defaultFundo,
       }),
-    [valvesData, weeklyModuleData, activeWeek, fechaEvaluacion, fechaAnterior, growthRateBasis],
+    [
+      valvesData,
+      weeklyModuleData,
+      weeklyPlantHistory,
+      activeWeek,
+      fechaEvaluacion,
+      fechaAnterior,
+      growthRateBasis,
+      masterCatalog,
+      defaultFundo,
+    ],
   );
 
   const filteredRows = useMemo(() => {
@@ -145,7 +166,12 @@ export const ConsolidatedTableView: React.FC<ConsolidatedTableViewProps> = ({
             {filteredRows.map((row) => (
               <tr key={`${row.vIdx}-${row.pIdx}`}>
                 {currentColumns.map((col) => {
-                  const val = row[col.id] !== undefined ? row[col.id] : '';
+                  const val =
+                    col.id === 'prev_long_prom' && !row.has_prev_long
+                      ? ''
+                      : row[col.id] !== undefined
+                        ? row[col.id]
+                        : '';
                   const isNum = col.type === 'number';
                   return (
                     <td key={col.id}>
@@ -187,6 +213,25 @@ export const ConsolidatedTableView: React.FC<ConsolidatedTableViewProps> = ({
                   );
                 }
                 if (col.calcAvg && flatRows.length > 0) {
+                  if (col.id === 'prev_long_prom') {
+                    const rowsWithPrev = flatRows.filter((r) => Boolean(r.has_prev_long));
+                    if (rowsWithPrev.length === 0) {
+                      return (
+                        <td key={col.id} style={{ textAlign: 'right', color: '#94a3b8' }}>
+                          -
+                        </td>
+                      );
+                    }
+                    const sumPrev = rowsWithPrev.reduce(
+                      (acc, r) => acc + (parseFloat(String(r[col.id])) || 0),
+                      0,
+                    );
+                    return (
+                      <td key={col.id} style={{ textAlign: 'right' }}>
+                        {(sumPrev / rowsWithPrev.length).toFixed(1)}
+                      </td>
+                    );
+                  }
                   let sum = 0;
                   flatRows.forEach((r) => {
                     sum += parseFloat(String(r[col.id])) || 0;
