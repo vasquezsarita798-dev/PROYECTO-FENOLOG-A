@@ -27,6 +27,7 @@ export interface PlantData {
   no_vigorosos: NumericInput;
   basales: NumericInput;
   retonos: NumericInput;
+  despunte?: NumericInput;
   altura_planta?: NumericInput;
   dias: number;
   observaciones: string;
@@ -43,6 +44,7 @@ export interface ValveData {
   turno?: string;
   fundo: string;
   variedad: string;
+  evaluador?: string;
   submittedAt?: string;
   updatedAt?: number;
   plantas: PlantData[];
@@ -61,6 +63,7 @@ export interface WeeklyModuleStats {
   no_vigorosos: number;
   basales: number;
   retonos: number;
+  despunte?: number;
   altura_planta?: number;
   tasa_global?: number;
   tasa_f1?: number;
@@ -89,6 +92,7 @@ export interface WeeklyTurnoStats {
   no_vigorosos?: number;
   basales?: number;
   retonos?: number;
+  despunte?: number;
   altura_planta?: number;
 }
 
@@ -166,6 +170,7 @@ export interface FlattenedPlantRow {
   no_vigorosos: number;
   basales: number;
   retonos: number;
+  despunte: number;
   altura_planta: number;
   total_brotes: number;
   observaciones: string;

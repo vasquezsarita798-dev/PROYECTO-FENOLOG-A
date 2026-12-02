@@ -338,15 +338,16 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           <span className="meta-label">
             <i className="fa-solid fa-user-check" /> Evaluador(a)
           </span>
-          <div
-            className="meta-value"
-            contentEditable={isEditMode}
-            suppressContentEditableWarning
+          <input
+            type="text"
             id="metaEvaluador"
-            onBlur={(e) => onUpdateField('evaluador', e.currentTarget.innerText.trim())}
-          >
-            {evaluador}
-          </div>
+            className="meta-value"
+            style={{ background: 'transparent', width: '100%' }}
+            placeholder="Nombre del evaluador"
+            value={evaluador}
+            onChange={(e) => onUpdateField('evaluador', e.target.value)}
+            title="Nombre del evaluador(a) que registra los datos"
+          />
         </div>
       </div>
     </section>

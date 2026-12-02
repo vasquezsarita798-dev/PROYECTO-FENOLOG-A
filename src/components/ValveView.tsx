@@ -601,6 +601,20 @@ export const ValveView: React.FC<ValveViewProps> = ({
                 </div>
                 <div className="param-box">
                   <span className="param-label">
+                    <i className="fa-solid fa-scissors" style={{ color: '#db2777' }} /> Despunte
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    className="param-input"
+                    value={plant.despunte ?? ''}
+                    onChange={(e) =>
+                      onUpdatePlantField(pIdx, 'despunte', parseIntInput(e.target.value))
+                    }
+                  />
+                </div>
+                <div className="param-box">
+                  <span className="param-label">
                     <i className="fa-solid fa-ruler-vertical" style={{ color: '#0284c7' }} /> Altura
                     Planta (cm)
                   </span>

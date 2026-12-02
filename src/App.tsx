@@ -76,18 +76,33 @@ import {
 } from './utils/calculations';
 import { exportToExcel } from './utils/excelExport';
 
-function ensureAlturaColumn(columns: TableColumn[]): TableColumn[] {
-  if (columns.some((c) => c.id === 'altura_planta')) return columns;
-  const alturaCol: TableColumn = {
-    id: 'altura_planta',
-    title: 'Altura Planta (cm)',
-    type: 'number',
-    calcAvg: true,
-    deletable: true,
-  };
-  const obsIdx = columns.findIndex((c) => c.id === 'observaciones');
-  if (obsIdx === -1) return [...columns, alturaCol];
-  return [...columns.slice(0, obsIdx), alturaCol, ...columns.slice(obsIdx)];
+function ensureRequiredColumns(columns: TableColumn[]): TableColumn[] {
+  let next = [...columns];
+  if (!next.some((c) => c.id === 'despunte')) {
+    const despunteCol: TableColumn = {
+      id: 'despunte',
+      title: 'Despunte',
+      type: 'number',
+      calcAvg: true,
+      deletable: true,
+    };
+    const inactIdx = next.findIndex((c) => c.id === 'inactivos');
+    if (inactIdx === -1) next.push(despunteCol);
+    else next = [...next.slice(0, inactIdx + 1), despunteCol, ...next.slice(inactIdx + 1)];
+  }
+  if (!next.some((c) => c.id === 'altura_planta')) {
+    const alturaCol: TableColumn = {
+      id: 'altura_planta',
+      title: 'Altura Planta (cm)',
+      type: 'number',
+      calcAvg: true,
+      deletable: true,
+    };
+    const obsIdx = next.findIndex((c) => c.id === 'observaciones');
+    if (obsIdx === -1) next.push(alturaCol);
+    else next = [...next.slice(0, obsIdx), alturaCol, ...next.slice(obsIdx)];
+  }
+  return next;
 }
 
 function loadInitialMasterCatalog(): MasterCatalogItem[] {
@@ -186,7 +201,7 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
         kpis: updatedKpis,
         columns:
           parsed.columns && parsed.columns.length > 0
-            ? ensureAlturaColumn(parsed.columns)
+            ? ensureRequiredColumns(parsed.columns)
             : JSON.parse(JSON.stringify(DEFAULT_COLUMNS)),
         titleTable: parsed.titleTable || DEFAULT_HEADER_METADATA.titleTable,
         titleCharts: parsed.titleCharts || DEFAULT_HEADER_METADATA.titleCharts,
@@ -498,8 +513,8 @@ export default function App() {
         kpis: updatedKpis,
         columns:
           remote.columns && remote.columns.length > 0
-            ? ensureAlturaColumn(remote.columns)
-            : ensureAlturaColumn(prev.columns),
+            ? ensureRequiredColumns(remote.columns)
+            : ensureRequiredColumns(prev.columns),
         titleTable: remote.titleTable || prev.titleTable,
         titleCharts: remote.titleCharts || prev.titleCharts,
         titleGrowthSummary: remote.titleGrowthSummary || prev.titleGrowthSummary,
@@ -648,8 +663,9 @@ export default function App() {
           nombre: valveName,
           modulo: modName,
           turno,
-          fundo: 'Fundo Don Luis',
+          fundo: latestStateRef.current.fundo || 'Fundo Don Luis',
           variedad,
+          evaluador: latestStateRef.current.evaluador,
           updatedAt: Date.now(),
           plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
         };
@@ -733,7 +749,12 @@ export default function App() {
     value: string,
   ) => {
     const syncsValve =
-      field === 'modulo' || field === 'turno' || field === 'valvula' || field === 'variedad';
+      field === 'modulo' ||
+      field === 'turno' ||
+      field === 'valvula' ||
+      field === 'variedad' ||
+      field === 'evaluador' ||
+      field === 'fundo';
     if (syncsValve) {
       const targetValve = latestStateRef.current.valves[currentValveIndex];
       if (targetValve) dirtyValveIdsRef.current.add(targetValve.id);
@@ -744,7 +765,7 @@ export default function App() {
       if (!syncsValve) {
         return { ...prev, [field]: value };
       }
-      const valveField: 'modulo' | 'turno' | 'nombre' | 'variedad' =
+      const valveField: 'modulo' | 'turno' | 'nombre' | 'variedad' | 'evaluador' | 'fundo' =
         field === 'valvula' ? 'nombre' : field;
       const valves = prev.valves.map((v, idx) =>
         idx === currentValveIndex ? { ...v, [valveField]: value, updatedAt: now } : v,
@@ -754,7 +775,7 @@ export default function App() {
         [field]: value,
         valves,
       };
-    }, syncsValve);
+    }, field === 'modulo' || field === 'turno' || field === 'valvula' || field === 'variedad');
   };
 
   const handleDeleteValve = (idx: number) => {
@@ -852,7 +873,15 @@ export default function App() {
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const updatedExistingValves = prev.valves.map((v, idx) =>
-        idx === safeIdx ? { ...v, submittedAt: nowIso, updatedAt: nowMs } : v,
+        idx === safeIdx
+          ? {
+              ...v,
+              evaluador: prev.evaluador || v.evaluador,
+              fundo: prev.fundo || v.fundo,
+              submittedAt: nowIso,
+              updatedAt: nowMs,
+            }
+          : v,
       );
 
       const maxNum = updatedExistingValves.reduce((max, v) => {
@@ -879,6 +908,7 @@ export default function App() {
         turno: nextTurno,
         fundo: currValve.fundo || prev.fundo || 'Fundo Don Luis',
         variedad: nextVariedad,
+        evaluador: prev.evaluador,
         updatedAt: nowMs,
         plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
       };
@@ -973,7 +1003,13 @@ export default function App() {
       const valves = prev.valves.map((v, vIdx) => {
         if (vIdx !== currentValveIndex) return v;
         const plantas = v.plantas.map((p, i) => (i === pIdx ? { ...p, [field]: value } : p));
-        return { ...v, updatedAt: now, plantas };
+        return {
+          ...v,
+          evaluador: prev.evaluador || v.evaluador,
+          fundo: prev.fundo || v.fundo,
+          updatedAt: now,
+          plantas,
+        };
       });
       return { ...prev, valves };
     }, true);
@@ -1001,7 +1037,13 @@ export default function App() {
           );
           return { ...p, [flushKey]: updatedFlush };
         });
-        return { ...v, updatedAt: now, plantas };
+        return {
+          ...v,
+          evaluador: prev.evaluador || v.evaluador,
+          fundo: prev.fundo || v.fundo,
+          updatedAt: now,
+          plantas,
+        };
       });
       return { ...prev, valves };
     }, true);
@@ -1038,6 +1080,7 @@ export default function App() {
           if (
             colId === 'induccion' ||
             colId === 'inactivos' ||
+            colId === 'despunte' ||
             colId === 'vigorosos' ||
             colId === 'no_vigorosos' ||
             colId === 'basales' ||
@@ -1389,6 +1432,8 @@ export default function App() {
         stateForExport.fechaEvaluacion,
         stateForExport.fechaAnterior,
         stateForExport.growthRateBasis,
+        stateForExport.evaluador,
+        stateForExport.fundo,
       );
       notify('Archivo Excel (.xlsx) descargado correctamente.');
     } catch (err) {

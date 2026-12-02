@@ -11,8 +11,22 @@ import type {
 import {
   buildGrowthRateComparisonMatrix,
   getFlattenedPlantRows,
-  toNumericValue,
+  resolveValveTurno,
 } from './calculations';
+
+function formatUploadDateTime(submittedAt?: string, updatedAt?: number): string {
+  const raw = submittedAt || (updatedAt ? new Date(updatedAt).toISOString() : '');
+  if (!raw) return '';
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime())) return '';
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const yyyy = dt.getFullYear();
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const min = String(dt.getMinutes()).padStart(2, '0');
+  const ss = String(dt.getSeconds()).padStart(2, '0');
+  return `${dd}/${mm}/${yyyy} ${hh}:${min}:${ss}`;
+}
 
 export function exportToExcel(
   valvesData: ValveData[],
@@ -25,6 +39,8 @@ export function exportToExcel(
   fechaEvaluacion: string,
   fechaAnterior: string,
   growthRateBasis: GrowthRateBasis,
+  evaluador = '',
+  fundo = '',
 ): void {
   const flatRows = getFlattenedPlantRows(valvesData, {
     weeklyModuleData,
@@ -35,13 +51,88 @@ export function exportToExcel(
     masterCatalog,
   });
 
-  // 1. Hoja Resumen por Planta y Válvula
+  // 1. Hoja Principal Detallada (orden solicitado completo: cabecera, planta, estados y 1er/2do/3er flujo)
+  const wsShootsData: Record<string, string | number | undefined>[] = [];
+  valvesData.forEach((v) => {
+    const fechaHoraSubida = formatUploadDateTime(v.submittedAt, v.updatedAt);
+    const valveEvaluador = v.evaluador || evaluador || '';
+    const valveFundo = v.fundo || fundo || '';
+    const valveTurno = v.turno || resolveValveTurno(v, masterCatalog);
+
+    v.plantas.forEach((p) => {
+      const f2 = p.flujo2 || createZeroShoots();
+      const cantF1 = p.cant_flujo1 !== undefined ? p.cant_flujo1 : 5;
+      const cantF2 = p.cant_flujo2 !== undefined ? p.cant_flujo2 : 5;
+      const cantF3 = p.cant_flujo3 !== undefined ? p.cant_flujo3 : 5;
+
+      wsShootsData.push({
+        Fecha_Hora_Subida: fechaHoraSubida,
+        Evaluador: valveEvaluador,
+        Fecha_Anterior: fechaAnterior,
+        Fecha_Evaluacion: fechaEvaluacion,
+        Fundo: valveFundo,
+        Módulo: v.modulo,
+        Turno: valveTurno,
+        Válvula: v.nombre,
+        Variedad: v.variedad,
+        'N°_Planta': p.nombre,
+        'Altura_Planta(cm)': p.altura_planta === undefined ? '' : p.altura_planta,
+        Total_Brotes_1er_Flujo: cantF1,
+        Inactivo: p.inactivos,
+        Inducido: p.induccion,
+        Despunte: p.despunte === undefined ? '' : p.despunte,
+        Retoño: p.retonos,
+        Vigoroso: p.vigorosos,
+        No_Vigoroso: p.no_vigorosos,
+        Basales: p.basales,
+        'F1_B1_Long(cm)': p.flujo1[0]?.longitud ?? '',
+        'F1_B1_Diam(mm)': p.flujo1[0]?.diametro ?? '',
+        'F1_B2_Long(cm)': p.flujo1[1]?.longitud ?? '',
+        'F1_B2_Diam(mm)': p.flujo1[1]?.diametro ?? '',
+        'F1_B3_Long(cm)': p.flujo1[2]?.longitud ?? '',
+        'F1_B3_Diam(mm)': p.flujo1[2]?.diametro ?? '',
+        'F1_B4_Long(cm)': p.flujo1[3]?.longitud ?? '',
+        'F1_B4_Diam(mm)': p.flujo1[3]?.diametro ?? '',
+        'F1_B5_Long(cm)': p.flujo1[4]?.longitud ?? '',
+        'F1_B5_Diam(mm)': p.flujo1[4]?.diametro ?? '',
+        Cant_Brotes_2do_Flujo: cantF2,
+        'F2_B1_Long(cm)': f2[0]?.longitud ?? '',
+        'F2_B1_Diam(mm)': f2[0]?.diametro ?? '',
+        'F2_B2_Long(cm)': f2[1]?.longitud ?? '',
+        'F2_B2_Diam(mm)': f2[1]?.diametro ?? '',
+        'F2_B3_Long(cm)': f2[2]?.longitud ?? '',
+        'F2_B3_Diam(mm)': f2[2]?.diametro ?? '',
+        'F2_B4_Long(cm)': f2[3]?.longitud ?? '',
+        'F2_B4_Diam(mm)': f2[3]?.diametro ?? '',
+        'F2_B5_Long(cm)': f2[4]?.longitud ?? '',
+        'F2_B5_Diam(mm)': f2[4]?.diametro ?? '',
+        Cant_Brotes_3er_Flujo: cantF3,
+        'F3_B1_Long(cm)': p.flujo3[0]?.longitud ?? '',
+        'F3_B1_Diam(mm)': p.flujo3[0]?.diametro ?? '',
+        'F3_B2_Long(cm)': p.flujo3[1]?.longitud ?? '',
+        'F3_B2_Diam(mm)': p.flujo3[1]?.diametro ?? '',
+        'F3_B3_Long(cm)': p.flujo3[2]?.longitud ?? '',
+        'F3_B3_Diam(mm)': p.flujo3[2]?.diametro ?? '',
+        'F3_B4_Long(cm)': p.flujo3[3]?.longitud ?? '',
+        'F3_B4_Diam(mm)': p.flujo3[3]?.diametro ?? '',
+        'F3_B5_Long(cm)': p.flujo3[4]?.longitud ?? '',
+        'F3_B5_Diam(mm)': p.flujo3[4]?.diametro ?? '',
+        Semana: activeWeek,
+        Observaciones: p.observaciones || '',
+      });
+    });
+  });
+
+  // 2. Hoja Resumen por Planta y Válvula
   const wsSummaryData: Record<string, string | number>[] = flatRows.map((r) => {
+    const valve = valvesData[r.vIdx];
     const rowObj: Record<string, string | number> = {
-      Semana: activeWeek,
-      'Fecha Evaluación': fechaEvaluacion,
+      'Fecha y Hora Subida': valve ? formatUploadDateTime(valve.submittedAt, valve.updatedAt) : '',
+      Evaluador: valve?.evaluador || evaluador || '',
       'Fecha Anterior': fechaAnterior,
-      Turno: String(r.turno || ''),
+      'Fecha Evaluación': fechaEvaluacion,
+      Fundo: String(r.fundo || fundo || ''),
+      Semana: activeWeek,
     };
     currentColumns.forEach((c) => {
       rowObj[c.title] = r[c.id] ?? '';
@@ -50,10 +141,12 @@ export function exportToExcel(
   });
 
   const avgRow: Record<string, string | number> = {
-    Semana: activeWeek,
-    'Fecha Evaluación': fechaEvaluacion,
+    'Fecha y Hora Subida': '-',
+    Evaluador: '-',
     'Fecha Anterior': fechaAnterior,
-    Turno: '-',
+    'Fecha Evaluación': fechaEvaluacion,
+    Fundo: '-',
+    Semana: activeWeek,
   };
   currentColumns.forEach((c, idx) => {
     if (idx === 0) {
@@ -69,62 +162,6 @@ export function exportToExcel(
     }
   });
   wsSummaryData.push(avgRow);
-
-  // 2. Hoja Detalle Brote a Brote (15 brotes: 5 de 1er flujo, 5 de 2do flujo y 5 de 3er flujo)
-  const wsShootsData: Record<string, string | number | undefined>[] = [];
-  valvesData.forEach((v) => {
-    v.plantas.forEach((p) => {
-      const f2 = p.flujo2 || createZeroShoots();
-      const cantF1 = p.cant_flujo1 !== undefined ? toNumericValue(p.cant_flujo1, 0) : 5;
-      const cantF2 = p.cant_flujo2 !== undefined ? toNumericValue(p.cant_flujo2, 0) : 5;
-      const cantF3 = p.cant_flujo3 !== undefined ? toNumericValue(p.cant_flujo3, 0) : 5;
-      wsShootsData.push({
-        Semana: activeWeek,
-        Fecha_Evaluacion: fechaEvaluacion,
-        Fecha_Anterior: fechaAnterior,
-        Módulo: v.modulo,
-        Turno: v.turno || '',
-        Válvula: v.nombre,
-        Variedad: v.variedad,
-        Planta: p.nombre,
-        'Altura_Planta(cm)': p.altura_planta === undefined ? '' : p.altura_planta,
-        Total_Brotes_Planta: cantF1 + cantF2 + cantF3,
-        Cant_Brotes_F1: cantF1,
-        Cant_Brotes_F2: cantF2,
-        Cant_Brotes_F3: cantF3,
-        'F1_B1_Long(cm)': p.flujo1[0]?.longitud,
-        'F1_B1_Diam(mm)': p.flujo1[0]?.diametro,
-        'F1_B2_Long(cm)': p.flujo1[1]?.longitud,
-        'F1_B2_Diam(mm)': p.flujo1[1]?.diametro,
-        'F1_B3_Long(cm)': p.flujo1[2]?.longitud,
-        'F1_B3_Diam(mm)': p.flujo1[2]?.diametro,
-        'F1_B4_Long(cm)': p.flujo1[3]?.longitud,
-        'F1_B4_Diam(mm)': p.flujo1[3]?.diametro,
-        'F1_B5_Long(cm)': p.flujo1[4]?.longitud,
-        'F1_B5_Diam(mm)': p.flujo1[4]?.diametro,
-        'F2_B1_Long(cm)': f2[0]?.longitud,
-        'F2_B1_Diam(mm)': f2[0]?.diametro,
-        'F2_B2_Long(cm)': f2[1]?.longitud,
-        'F2_B2_Diam(mm)': f2[1]?.diametro,
-        'F2_B3_Long(cm)': f2[2]?.longitud,
-        'F2_B3_Diam(mm)': f2[2]?.diametro,
-        'F2_B4_Long(cm)': f2[3]?.longitud,
-        'F2_B4_Diam(mm)': f2[3]?.diametro,
-        'F2_B5_Long(cm)': f2[4]?.longitud,
-        'F2_B5_Diam(mm)': f2[4]?.diametro,
-        'F3_B1_Long(cm)': p.flujo3[0]?.longitud,
-        'F3_B1_Diam(mm)': p.flujo3[0]?.diametro,
-        'F3_B2_Long(cm)': p.flujo3[1]?.longitud,
-        'F3_B2_Diam(mm)': p.flujo3[1]?.diametro,
-        'F3_B3_Long(cm)': p.flujo3[2]?.longitud,
-        'F3_B3_Diam(mm)': p.flujo3[2]?.diametro,
-        'F3_B4_Long(cm)': p.flujo3[3]?.longitud,
-        'F3_B4_Diam(mm)': p.flujo3[3]?.diametro,
-        'F3_B5_Long(cm)': p.flujo3[4]?.longitud,
-        'F3_B5_Diam(mm)': p.flujo3[4]?.diametro,
-      });
-    });
-  });
 
   // 3. Hoja Histórico Semanal por Módulo
   const wsWeeklyData: Record<string, string | number>[] = [];
@@ -143,6 +180,7 @@ export function exportToExcel(
         '3er Flujo Long (cm)': row.f3_long,
         'Con Inducción': row.induccion,
         Inactivos: row.inactivos,
+        Despunte: row.despunte ?? '',
         Vigorosos: row.vigorosos,
         'No Vigorosos': row.no_vigorosos,
         Basales: row.basales,
@@ -176,13 +214,13 @@ export function exportToExcel(
   });
 
   const wb = XLSX.utils.book_new();
-  const wsSummary = XLSX.utils.json_to_sheet(wsSummaryData);
   const wsShoots = XLSX.utils.json_to_sheet(wsShootsData);
+  const wsSummary = XLSX.utils.json_to_sheet(wsSummaryData);
   const wsWeekly = XLSX.utils.json_to_sheet(wsWeeklyData);
   const wsRates = XLSX.utils.json_to_sheet(wsRatesData);
 
+  XLSX.utils.book_append_sheet(wb, wsShoots, 'Registro_Detallado');
   XLSX.utils.book_append_sheet(wb, wsSummary, 'Resumen_Plantas_Valvula');
-  XLSX.utils.book_append_sheet(wb, wsShoots, '15_Brotes_Individuales');
   XLSX.utils.book_append_sheet(wb, wsWeekly, 'Historico_Semanal_Modulo');
   XLSX.utils.book_append_sheet(wb, wsRates, 'Tasa_Crec_Modulo');
 
