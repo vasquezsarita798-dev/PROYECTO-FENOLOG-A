@@ -1,5 +1,6 @@
 import { createZeroShoots } from '../data/defaults';
 import type {
+  BasalTrackingEntry,
   FlattenedPlantRow,
   GrowthRateBasis,
   KpiCard,
@@ -44,8 +45,6 @@ export function normalizeTurnoNumber(raw?: string): string {
 
 export function normalizeValveNumber(valvula?: string): string {
   const raw = (valvula || '').trim();
-  const digits = raw.replace(/\D+/g, '');
-  if (digits) return digits;
   const cleaned = raw.replace(/^\s*(v[aá]lvula|valv\.?|v\.?)\s*#?-?/i, '').trim();
   return cleaned || '01';
 }
@@ -322,20 +321,18 @@ export function getAutoCatalogMatch(
   valvula: string,
 ): MasterCatalogItem | null {
   if (!valvula) return null;
-  const cleanV = String(parseInt(normalizeValveNumber(valvula), 10) || normalizeValveNumber(valvula));
+  const cleanV = normalizeValveKeyForLookup(valvula);
   const cleanM = normalizeModuleNumber(modulo);
 
   let match = masterCatalog.find((item) => {
-    const itemVNum = normalizeValveNumber(item.valvula);
-    const itemV = String(parseInt(itemVNum, 10) || itemVNum);
+    const itemV = normalizeValveKeyForLookup(item.valvula);
     const itemM = normalizeModuleNumber(item.modulo);
     return itemV === cleanV && itemM === cleanM;
   });
 
   if (!match) {
     match = masterCatalog.find((item) => {
-      const itemVNum = normalizeValveNumber(item.valvula);
-      const itemV = String(parseInt(itemVNum, 10) || itemVNum);
+      const itemV = normalizeValveKeyForLookup(item.valvula);
       return itemV === cleanV;
     });
   }
@@ -360,9 +357,12 @@ export function normalizeFundoKey(raw?: string): string {
 }
 
 export function normalizeValveKeyForLookup(raw?: string): string {
-  const norm = normalizeValveNumber(raw);
-  const n = parseInt(norm, 10);
-  return !Number.isNaN(n) ? String(n) : norm.toLowerCase();
+  const norm = normalizeValveNumber(raw).trim().toLowerCase().replace(/\s+/g, '');
+  const match = norm.match(/^0*(\d+)([a-z].*)?$/i);
+  if (match) {
+    return `${match[1]}${(match[2] || '').toLowerCase()}`;
+  }
+  return norm;
 }
 
 export function normalizePlantKey(raw?: string): string {
@@ -454,6 +454,84 @@ export function isUntouchedDemoValve(valve: ValveData): boolean {
 export function hasValveInputData(valve: ValveData): boolean {
   if (isUntouchedDemoValve(valve)) return false;
   return (valve.plantas || []).some((plant) => hasPlantInputData(plant));
+}
+
+export function hasBasalEntryInputData(entry: BasalTrackingEntry): boolean {
+  if (!entry) return false;
+  if (
+    hasValidNumber(entry.cant_flujo1) ||
+    hasValidNumber(entry.cant_flujo2) ||
+    hasValidNumber(entry.cant_flujo3) ||
+    hasValidNumber(entry.induccion) ||
+    hasValidNumber(entry.inactivos) ||
+    hasValidNumber(entry.vigorosos) ||
+    hasValidNumber(entry.no_vigorosos) ||
+    hasValidNumber(entry.basales) ||
+    hasValidNumber(entry.retonos) ||
+    hasValidNumber(entry.despunte) ||
+    hasValidNumber(entry.altura_planta) ||
+    hasValidNumber(entry.prev_long_f1) ||
+    hasValidNumber(entry.prev_long_f2) ||
+    hasValidNumber(entry.prev_long_f3)
+  ) {
+    return true;
+  }
+  if ((entry.observaciones || '').trim() !== '') return true;
+  if (
+    hasShootMeasurements(entry.flujo1) ||
+    hasShootMeasurements(entry.flujo2) ||
+    hasShootMeasurements(entry.flujo3) ||
+    hasShootMeasurements(entry.brotes)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeFiveShoots(arr?: ShootMeasurement[]): ShootMeasurement[] {
+  if (arr && arr.length === 5) return arr;
+  return [1, 2, 3, 4, 5].map((num, idx) => ({
+    num,
+    longitud: arr?.[idx]?.longitud ?? '',
+    diametro: arr?.[idx]?.diametro ?? '',
+  }));
+}
+
+export function normalizeBasalesList(
+  list: BasalTrackingEntry[],
+  catalog: MasterCatalogItem[] = [],
+): BasalTrackingEntry[] {
+  return (list || []).map((entry) => {
+    const mod = normalizeModuleNumber(entry.modulo);
+    const val = normalizeValveNumber(entry.valvula);
+    const catMatch = getAutoCatalogMatch(catalog, mod, val);
+    const turnoRaw = entry.turno || catMatch?.turno;
+    const rawFlujo1 =
+      hasShootMeasurements(entry.flujo1) || !hasShootMeasurements(entry.brotes)
+        ? entry.flujo1
+        : entry.brotes;
+    return {
+      ...entry,
+      modulo: mod,
+      valvula: val,
+      turno: normalizeTurnoNumber(turnoRaw),
+      cant_flujo1: entry.cant_flujo1 ?? '',
+      cant_flujo2: entry.cant_flujo2 ?? '',
+      cant_flujo3: entry.cant_flujo3 ?? '',
+      induccion: entry.induccion ?? '',
+      inactivos: entry.inactivos ?? '',
+      vigorosos: entry.vigorosos ?? '',
+      no_vigorosos: entry.no_vigorosos ?? '',
+      basales: entry.basales ?? '',
+      retonos: entry.retonos ?? '',
+      despunte: entry.despunte ?? '',
+      altura_planta: entry.altura_planta ?? '',
+      dias: entry.dias ?? 7,
+      flujo1: normalizeFiveShoots(rawFlujo1),
+      flujo2: normalizeFiveShoots(entry.flujo2),
+      flujo3: normalizeFiveShoots(entry.flujo3),
+    };
+  });
 }
 
 export function filterValvesWithInputData(

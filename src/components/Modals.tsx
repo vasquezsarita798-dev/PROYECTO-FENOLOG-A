@@ -6,6 +6,18 @@ import type {
 } from '../types/phenology';
 import { parseCatalogFromExcelText } from '../utils/calculations';
 
+function formatCloudSummaryCount(ws?: CloudWorkspaceSummary): string {
+  if (!ws) return '';
+  const parts: string[] = [];
+  if (ws.valvesWithDataCount > 0) {
+    parts.push(`${ws.valvesWithDataCount} válv. (${ws.plantsWithDataCount} pl.)`);
+  }
+  if ((ws.basalesWithDataCount || 0) > 0) {
+    parts.push(`${ws.basalesWithDataCount} basales`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'Sin datos';
+}
+
 interface NewMetricModalProps {
   open: boolean;
   onClose: () => void;
@@ -313,40 +325,41 @@ export const FirebaseModal: React.FC<FirebaseModalProps> = ({
                   gap: '5px',
                 }}
               >
-                {workspaceSummaries.map((ws) => (
-                  <div
-                    key={ws.userId}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '8px',
-                      padding: '6px 8px',
-                      borderRadius: '7px',
-                      background: ws.valvesWithDataCount > 0 ? '#f0fdf4' : '#f8fafc',
-                      border: `1px solid ${ws.valvesWithDataCount > 0 ? '#bbf7d0' : '#e2e8f0'}`,
-                      fontSize: '0.79rem',
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 700, color: '#0f172a' }}>{ws.userName}</div>
-                      <div style={{ color: '#64748b', fontSize: '0.72rem' }}>
-                        <code>{ws.docId}</code>
-                      </div>
-                    </div>
+                {workspaceSummaries.map((ws) => {
+                  const hasAny = ws.valvesWithDataCount > 0 || (ws.basalesWithDataCount || 0) > 0;
+                  return (
                     <div
+                      key={ws.userId}
                       style={{
-                        fontWeight: 700,
-                        color: ws.valvesWithDataCount > 0 ? '#166534' : '#64748b',
-                        textAlign: 'right',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '6px 8px',
+                        borderRadius: '7px',
+                        background: hasAny ? '#f0fdf4' : '#f8fafc',
+                        border: `1px solid ${hasAny ? '#bbf7d0' : '#e2e8f0'}`,
+                        fontSize: '0.79rem',
                       }}
                     >
-                      {ws.valvesWithDataCount > 0
-                        ? `${ws.valvesWithDataCount} válv. · ${ws.plantsWithDataCount} pl.`
-                        : 'Sin datos'}
+                      <div>
+                        <div style={{ fontWeight: 700, color: '#0f172a' }}>{ws.userName}</div>
+                        <div style={{ color: '#64748b', fontSize: '0.72rem' }}>
+                          <code>{ws.docId}</code>
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          fontWeight: 700,
+                          color: hasAny ? '#166534' : '#64748b',
+                          textAlign: 'right',
+                        }}
+                      >
+                        {formatCloudSummaryCount(ws)}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -633,12 +646,11 @@ export const MasterCatalogModal: React.FC<MasterCatalogModalProps> = ({
                 </label>
                 <input
                   type="text"
-                  inputMode="numeric"
                   className="form-input"
                   style={{ height: '30px', padding: '2px 6px', fontSize: '0.8rem' }}
-                  placeholder="Ej. 01"
+                  placeholder="Ej. 01 o 1A"
                   value={valvInput}
-                  onChange={(e) => setValvInput(e.target.value.replace(/\D+/g, ''))}
+                  onChange={(e) => setValvInput(e.target.value)}
                 />
               </div>
               <div>
@@ -839,14 +851,10 @@ export const ActionDialogModal: React.FC<ActionDialogModalProps> = ({
                 <label>Número de la nueva válvula:</label>
                 <input
                   type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
                   className="form-input"
-                  placeholder="Ej. 04"
+                  placeholder="Ej. 04 o 1A"
                   value={primary}
-                  onChange={(e) =>
-                    handleValveOrModuleChange(e.target.value.replace(/\D+/g, ''), secondary)
-                  }
+                  onChange={(e) => handleValveOrModuleChange(e.target.value, secondary)}
                   autoFocus
                 />
               </div>
@@ -1061,11 +1069,7 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
                 users.map((u) => {
                   const isActive = activeUser?.id === u.id;
                   const summary = summaryByUserId.get(u.id);
-                  const countText = summary
-                    ? summary.valvesWithDataCount > 0
-                      ? `${summary.valvesWithDataCount} válv. (${summary.plantsWithDataCount} pl.)`
-                      : 'Sin datos'
-                    : '';
+                  const countText = formatCloudSummaryCount(summary);
                   return (
                     <button
                       key={u.id}
@@ -1097,11 +1101,7 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
 
               {(() => {
                 const defSummary = summaryByUserId.get('default');
-                const defCount = defSummary
-                  ? defSummary.valvesWithDataCount > 0
-                    ? `${defSummary.valvesWithDataCount} válv. (${defSummary.plantsWithDataCount} pl.)`
-                    : 'Sin datos'
-                  : '';
+                const defCount = formatCloudSummaryCount(defSummary);
                 const isDefActive = activeUser?.id === 'default';
                 return (
                   <button

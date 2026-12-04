@@ -357,19 +357,13 @@ export const ValveView: React.FC<ValveViewProps> = ({
                 </label>
                 <input
                   type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
                   className="form-input"
-                  style={{ width: '62px', padding: '4px 6px', fontSize: '0.82rem', fontWeight: 700, textAlign: 'center' }}
+                  style={{ width: '72px', padding: '4px 6px', fontSize: '0.82rem', fontWeight: 700, textAlign: 'center' }}
                   value={currentValve.nombre}
                   onChange={(e) =>
-                    onUpdateValveMeta(
-                      currentValveIndex,
-                      'nombre',
-                      e.target.value.replace(/\D+/g, ''),
-                    )
+                    onUpdateValveMeta(currentValveIndex, 'nombre', e.target.value)
                   }
-                  title="Número de válvula (sincronizado con la cabecera)"
+                  title="Número o código de válvula (ej. 01, 1A) sincronizado con la cabecera"
                 />
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>

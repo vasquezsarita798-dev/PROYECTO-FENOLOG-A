@@ -335,15 +335,13 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           </span>
           <input
             type="text"
-            inputMode="numeric"
-            pattern="[0-9]*"
             id="metaValvula"
             className="meta-value"
             style={{ background: 'transparent', width: '100%' }}
-            placeholder="01"
+            placeholder="Ej. 01 o 1A"
             value={valvula}
-            onChange={(e) => onUpdateField('valvula', e.target.value.replace(/\D+/g, ''))}
-            title="Ingresa solo el número de válvula"
+            onChange={(e) => onUpdateField('valvula', e.target.value)}
+            title="Ingresa el número o código de válvula (ej. 01, 1A)"
           />
         </div>
 

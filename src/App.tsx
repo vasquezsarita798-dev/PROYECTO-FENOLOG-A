@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AgronomySections } from './components/AgronomySections';
+import { BasalesTrackingView, type BasalNumericField } from './components/BasalesTrackingView';
 import { ChartsSection } from './components/ChartsSection';
 import { ConsolidatedTableView } from './components/ConsolidatedTableView';
 import { GrowthRateSummarySection } from './components/GrowthRateSummarySection';
@@ -18,6 +19,7 @@ import { ShootsMatrixView } from './components/ShootsMatrixView';
 import { TopActionBar } from './components/TopActionBar';
 import { ValveView } from './components/ValveView';
 import {
+  createZeroBasalEntry,
   createZeroPlant,
   createZeroShoots,
   DEFAULT_CHECKLIST,
@@ -51,6 +53,7 @@ import {
 } from './services/firebase';
 import type {
   AppState,
+  BasalTrackingEntry,
   ChecklistItem,
   CloudWorkspaceSummary,
   CustomSection,
@@ -78,8 +81,10 @@ import {
   getPreviousWeekKey,
   getShootsAvg,
   getSortedWeekKeys,
+  hasBasalEntryInputData,
   hasShootMeasurements,
   LEGACY_NON_EXISTENT_MODULES,
+  normalizeBasalesList,
   normalizeMasterCatalog,
   normalizeModuleNumber,
   normalizeTurnoNumber,
@@ -272,6 +277,18 @@ function buildInitialAppState(
         evaluador: parsed.evaluador || DEFAULT_HEADER_METADATA.evaluador,
         notes: parsed.notes ?? DEFAULT_NOTES,
         valves,
+        deletedValveIds: parsed.deletedValveIds || [],
+        seguimientoBasales:
+          parsed.seguimientoBasales && parsed.seguimientoBasales.length > 0
+            ? normalizeBasalesList(parsed.seguimientoBasales, catalog)
+            : [
+                createZeroBasalEntry(
+                  `B-${userId}-01`,
+                  fundoVal,
+                  parsed.evaluador || user?.name || DEFAULT_HEADER_METADATA.evaluador,
+                ),
+              ],
+        deletedBasalesIds: parsed.deletedBasalesIds || [],
         weeklyModuleData: updatedWeeklyData,
         weeklyTurnoData: updatedWeeklyTurnoData,
         weeklyPlantHistory: updatedWeeklyPlantHistory,
@@ -371,6 +388,14 @@ function buildInitialAppState(
     weeklyDates: baseWeeklyDates,
     notes: template?.notes ?? DEFAULT_NOTES,
     valves,
+    seguimientoBasales: [
+      createZeroBasalEntry(
+        `B-${userId}-01`,
+        baseFundo,
+        user?.name || DEFAULT_HEADER_METADATA.evaluador,
+      ),
+    ],
+    deletedBasalesIds: [],
     weeklyModuleData: updatedWeeklyData,
     weeklyTurnoData: updatedWeeklyTurnoData,
     weeklyPlantHistory: updatedWeeklyPlantHistory,
@@ -412,6 +437,8 @@ export default function App() {
 
   const [currentValveIndex, setCurrentValveIndex] = useState<number>(0);
   const [selectedModuleFilter, setSelectedModuleFilter] = useState<string>('ALL');
+  const [currentBasalIndex, setCurrentBasalIndex] = useState<number>(0);
+  const [selectedBasalModuleFilter, setSelectedBasalModuleFilter] = useState<string>('ALL');
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [currentView, setCurrentView] = useState<ViewMode>('valve');
   const [showAgronomiaSection, setShowAgronomiaSection] = useState<boolean>(true);
@@ -431,6 +458,8 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isSubmittingValve, setIsSubmittingValve] = useState<boolean>(false);
   const [lastSubmissionNotice, setLastSubmissionNotice] = useState<string | null>(null);
+  const [isSubmittingBasal, setIsSubmittingBasal] = useState<boolean>(false);
+  const [lastBasalSubmissionNotice, setLastBasalSubmissionNotice] = useState<string | null>(null);
 
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -447,6 +476,8 @@ export default function App() {
   masterCatalogRef.current = masterCatalog;
   const currentValveIndexRef = useRef<number>(currentValveIndex);
   currentValveIndexRef.current = currentValveIndex;
+  const currentBasalIndexRef = useRef<number>(currentBasalIndex);
+  currentBasalIndexRef.current = currentBasalIndex;
 
   const notify = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -510,6 +541,55 @@ export default function App() {
       return {
         valves: normalizeValvesList(Array.from(mergedMap.values()), masterCatalogRef.current),
         deletedValveIds: mergedDeleted,
+      };
+    },
+    [],
+  );
+
+  const mergeRemoteAndLocalBasales = useCallback(
+    (
+      prevBasales: BasalTrackingEntry[],
+      remote: Partial<AppState>,
+      prevDeletedIds: string[] = [],
+      protectedId?: string,
+    ): { seguimientoBasales: BasalTrackingEntry[]; deletedBasalesIds: string[] } => {
+      const mergedDeleted = Array.from(
+        new Set([...prevDeletedIds, ...(remote.deletedBasalesIds || [])]),
+      );
+      const deletedSet = new Set(mergedDeleted);
+
+      const mergedMap = new Map<string, BasalTrackingEntry>();
+      (prevBasales || []).forEach((b) => {
+        if (b && b.id && !deletedSet.has(b.id)) {
+          mergedMap.set(b.id, b);
+        }
+      });
+
+      (remote.seguimientoBasales || []).forEach((rb) => {
+        if (!rb || !rb.id || deletedSet.has(rb.id)) return;
+        const lb = mergedMap.get(rb.id);
+        if (!lb) {
+          mergedMap.set(rb.id, rb);
+          return;
+        }
+        const localTime = lb.updatedAt || 0;
+        const remoteTime = rb.updatedAt || 0;
+        if (protectedId === rb.id && localTime >= remoteTime) {
+          return;
+        }
+        if (remoteTime > localTime || (lb.updatedAt === undefined && rb.updatedAt !== undefined)) {
+          mergedMap.set(rb.id, rb);
+        } else if (remoteTime === 0 && localTime === 0 && protectedId !== rb.id) {
+          mergedMap.set(rb.id, rb);
+        }
+      });
+
+      return {
+        seguimientoBasales: normalizeBasalesList(
+          Array.from(mergedMap.values()),
+          masterCatalogRef.current,
+        ),
+        deletedBasalesIds: mergedDeleted,
       };
     },
     [],
@@ -680,6 +760,14 @@ export default function App() {
         activeValve.variedad = remote.variedad.trim();
       }
 
+      const currBasal = (prev.seguimientoBasales || [])[currentBasalIndexRef.current];
+      const { seguimientoBasales: mergedBasales, deletedBasalesIds } = mergeRemoteAndLocalBasales(
+        prev.seguimientoBasales || [],
+        remote,
+        prev.deletedBasalesIds || [],
+        recentlyEdited && currBasal ? currBasal.id : undefined,
+      );
+
       return {
         ...prev,
         companyTitle: remote.companyTitle || prev.companyTitle,
@@ -702,6 +790,8 @@ export default function App() {
         notes: remote.notes !== undefined ? remote.notes : prev.notes,
         valves: cleanedValves,
         deletedValveIds,
+        seguimientoBasales: mergedBasales,
+        deletedBasalesIds,
         weeklyModuleData: updatedWeeklyData,
         weeklyTurnoData: updatedWeeklyTurnoData,
         weeklyPlantHistory: updatedWeeklyPlantHistory,
@@ -721,7 +811,7 @@ export default function App() {
         customSections: remote.customSections || prev.customSections,
       };
     },
-    [mergeRemoteAndLocalValves],
+    [mergeRemoteAndLocalValves, mergeRemoteAndLocalBasales],
   );
 
   const applyRemoteState = useCallback(
@@ -778,6 +868,7 @@ export default function App() {
         const normalized = normalizeValvesList(Array.from(rawMap.values()), masterCatalogRef.current);
         const withData = filterValvesWithInputData(normalized);
         const plantsCount = withData.reduce((acc, item) => acc + item.plants.length, 0);
+        const basalesCount = (state.seguimientoBasales || []).filter(hasBasalEntryInputData).length;
         const lastSub = withData
           .map((item) => item.valve.submittedAt || '')
           .filter(Boolean)
@@ -789,6 +880,7 @@ export default function App() {
           userName: user.name,
           valvesWithDataCount: withData.length,
           plantsWithDataCount: plantsCount,
+          basalesWithDataCount: basalesCount,
           lastSubmittedAt: lastSub,
         };
       });
@@ -965,7 +1057,7 @@ export default function App() {
       defaultVariety: activeValve?.variedad || 'Ventura',
       defaultTurno: activeValve?.turno || '1',
       onConfirm: ({ primary, secondary, tertiary, quaternary }) => {
-        const valveName = primary.replace(/\D+/g, '').trim();
+        const valveName = primary.trim();
         if (!valveName) return;
         const modName = (secondary || '').replace(/\D+/g, '').trim() || '1';
         const match = getAutoCatalogMatch(masterCatalog, modName, valveName);
@@ -1381,6 +1473,308 @@ export default function App() {
     }
   };
 
+  const handleSelectBasalEntry = (idx: number) => {
+    setCurrentBasalIndex(idx);
+  };
+
+  const handleFilterBasalesByModule = (mod: string) => {
+    setSelectedBasalModuleFilter(mod);
+    if (mod === 'ALL') return;
+    const list = appState.seguimientoBasales || [];
+    const idx = list.findIndex((b) => b.modulo === mod);
+    if (idx !== -1) setCurrentBasalIndex(idx);
+  };
+
+  const handleAddNewBasalEntry = () => {
+    const list = appState.seguimientoBasales || [];
+    const safeIdx = currentBasalIndex >= 0 && currentBasalIndex < list.length ? currentBasalIndex : 0;
+    const active = list[safeIdx];
+    const nextNum = list.length + 1;
+    const formattedNum = nextNum < 10 ? `0${nextNum}` : `${nextNum}`;
+    setDialogRequest({
+      mode: 'prompt-valve',
+      title: 'Nuevo Seguimiento Basales',
+      defaultValue: formattedNum,
+      defaultModule: active?.modulo || '1',
+      defaultVariety: active?.variedad || 'Ventura',
+      defaultTurno: active?.turno || '1',
+      onConfirm: ({ primary, secondary, tertiary, quaternary }) => {
+        const valName = primary.trim();
+        if (!valName) return;
+        const modName = (secondary || '').replace(/\D+/g, '').trim() || '1';
+        const match = getAutoCatalogMatch(masterCatalogRef.current, modName, valName);
+        const variedad = (tertiary || '').trim() || match?.variedad || 'Ventura';
+        const turno =
+          (quaternary || '').replace(/\D+/g, '').trim() ||
+          (match?.turno ? normalizeTurnoNumber(match.turno) : '1');
+
+        const userTag = activeUserRef.current?.id || 'def';
+        const newEntry = createZeroBasalEntry(
+          `B-${userTag}-${formattedNum}-${Date.now()}`,
+          latestStateRef.current.fundo || DEFAULT_HEADER_METADATA.fundo,
+          latestStateRef.current.evaluador || activeUserRef.current?.name || '',
+          valName,
+          modName,
+          turno,
+          variedad,
+        );
+        newEntry.updatedAt = Date.now();
+        fullValveSyncPendingRef.current = true;
+        const nextIdx = list.length;
+        updateStateAndPersist((prev) => ({
+          ...prev,
+          seguimientoBasales: [...(prev.seguimientoBasales || []), newEntry],
+        }));
+        setCurrentBasalIndex(nextIdx);
+      },
+    });
+  };
+
+  const handleDeleteBasalEntry = (idx: number) => {
+    const list = appState.seguimientoBasales || [];
+    if (list.length <= 1) {
+      notify('Debe mantenerse al menos un registro de Seguimiento Basales.');
+      return;
+    }
+    const target = list[idx];
+    if (!target) return;
+    setDialogRequest({
+      mode: 'confirm',
+      title: 'Eliminar Seguimiento Basales',
+      message: `¿Estás seguro de eliminar el Seguimiento Basales de la Válvula ${target.valvula}?`,
+      onConfirm: () => {
+        fullValveSyncPendingRef.current = true;
+        const nextIdx =
+          currentBasalIndex >= list.length - 1
+            ? Math.max(0, list.length - 2)
+            : currentBasalIndex;
+        updateStateAndPersist((prev) => ({
+          ...prev,
+          seguimientoBasales: (prev.seguimientoBasales || []).filter((_, i) => i !== idx),
+          deletedBasalesIds: Array.from(
+            new Set([...(prev.deletedBasalesIds || []), target.id]),
+          ),
+        }));
+        setCurrentBasalIndex(nextIdx);
+      },
+    });
+  };
+
+  const handleUpdateBasalMeta = (
+    idx: number,
+    field: 'modulo' | 'turno' | 'valvula' | 'variedad' | 'observaciones',
+    value: string,
+  ) => {
+    const now = Date.now();
+    updateStateAndPersist((prev) => {
+      const list = prev.seguimientoBasales || [];
+      const updated = list.map((b, i) => {
+        if (i !== idx) return b;
+        const nextEntry: BasalTrackingEntry = { ...b, [field]: value, updatedAt: now };
+        if (field === 'modulo' || field === 'valvula') {
+          const match = getAutoCatalogMatch(
+            masterCatalogRef.current,
+            nextEntry.modulo,
+            nextEntry.valvula,
+          );
+          if (match) {
+            nextEntry.variedad = match.variedad;
+            nextEntry.turno = normalizeTurnoNumber(match.turno);
+          }
+        }
+        return nextEntry;
+      });
+      return { ...prev, seguimientoBasales: updated };
+    });
+  };
+
+  const handleUpdateBasalField = (
+    idx: number,
+    field: BasalNumericField,
+    value: NumericInput,
+  ) => {
+    const now = Date.now();
+    updateStateAndPersist((prev) => {
+      const list = prev.seguimientoBasales || [];
+      const updated = list.map((b, i) => (i === idx ? { ...b, [field]: value, updatedAt: now } : b));
+      return { ...prev, seguimientoBasales: updated };
+    });
+  };
+
+  const handleUpdateBasalShootValue = (
+    idx: number,
+    flushKey: FlushKey,
+    bIdx: number,
+    prop: 'longitud' | 'diametro',
+    value: NumericInput,
+  ) => {
+    const now = Date.now();
+    updateStateAndPersist((prev) => {
+      const list = prev.seguimientoBasales || [];
+      const updated = list.map((entry, i) => {
+        if (i !== idx) return entry;
+        const baseFlush =
+          entry[flushKey] && entry[flushKey]!.length === 5 ? entry[flushKey]! : createZeroShoots();
+        const updatedFlush = baseFlush.map((s, bi) => (bi === bIdx ? { ...s, [prop]: value } : s));
+        return { ...entry, updatedAt: now, [flushKey]: updatedFlush };
+      });
+      return { ...prev, seguimientoBasales: updated };
+    });
+  };
+
+  const handleResetCurrentBasalToZero = () => {
+    const list = appState.seguimientoBasales || [];
+    const safeIdx = currentBasalIndex >= 0 && currentBasalIndex < list.length ? currentBasalIndex : 0;
+    const target = list[safeIdx];
+    if (!target) return;
+    setDialogRequest({
+      mode: 'confirm',
+      title: 'Vaciar Ficha de Seguimiento Basales',
+      message: `¿Deseas dejar vacíos los 3 flujos y campos de Seguimiento Basales de la Válvula ${target.valvula}?`,
+      onConfirm: () => {
+        const now = Date.now();
+        updateStateAndPersist((prev) => ({
+          ...prev,
+          seguimientoBasales: (prev.seguimientoBasales || []).map((b, i) => {
+            if (i !== safeIdx) return b;
+            const fresh = createZeroBasalEntry(
+              b.id,
+              b.fundo,
+              b.evaluador,
+              b.valvula,
+              b.modulo,
+              b.turno,
+              b.variedad,
+            );
+            return {
+              ...fresh,
+              updatedAt: now,
+            };
+          }),
+        }));
+        notify(`Seguimiento Basales de Válvula ${target.valvula} reiniciado.`);
+      },
+    });
+  };
+
+  const handleClearBasalesForNewDay = () => {
+    setDialogRequest({
+      mode: 'confirm',
+      title: 'Nueva Jornada de Seguimiento Basales',
+      message:
+        'Se limpiará la lista actual de Seguimiento Basales a 1 ficha vacía para registrar la nueva jornada. ¿Continuar?',
+      onConfirm: async () => {
+        const prev = latestStateRef.current;
+        const nowMs = Date.now();
+        const userTag = activeUserRef.current?.id || 'def';
+        const fresh = createZeroBasalEntry(
+          `B-${userTag}-01-${nowMs}`,
+          prev.fundo || DEFAULT_HEADER_METADATA.fundo,
+          prev.evaluador || activeUserRef.current?.name || '',
+          '01',
+          '1',
+          '1',
+          'Ventura',
+        );
+        const deletedBasalesIds = Array.from(
+          new Set([
+            ...(prev.deletedBasalesIds || []),
+            ...(prev.seguimientoBasales || []).map((b) => b.id),
+          ]),
+        );
+        fullValveSyncPendingRef.current = true;
+        const nextState: AppState = {
+          ...prev,
+          seguimientoBasales: [fresh],
+          deletedBasalesIds,
+        };
+        setAppState(nextState);
+        setCurrentBasalIndex(0);
+        setSelectedBasalModuleFilter('ALL');
+        setLastBasalSubmissionNotice(null);
+        await persistStateImmediately(nextState, true);
+        notify('Seguimiento Basales limpiado para iniciar una nueva jornada.');
+      },
+    });
+  };
+
+  const handleSubmitAndNextBasal = async () => {
+    if (isSubmittingBasal) return;
+    const prev = latestStateRef.current;
+    const list = prev.seguimientoBasales || [];
+    const safeIdx = currentBasalIndex >= 0 && currentBasalIndex < list.length ? currentBasalIndex : 0;
+    const currEntry = list[safeIdx];
+    if (!currEntry) return;
+
+    setIsSubmittingBasal(true);
+    try {
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const userTag = activeUserRef.current?.id || 'def';
+      const updatedExisting = list.map((b, i) =>
+        i === safeIdx
+          ? {
+              ...b,
+              evaluador: prev.evaluador || activeUserRef.current?.name || b.evaluador,
+              fundo: prev.fundo || b.fundo,
+              fechaEvaluacion: prev.fechaEvaluacion,
+              fechaAnterior: prev.fechaAnterior,
+              submittedAt: nowIso,
+              updatedAt: nowMs,
+            }
+          : b,
+      );
+
+      const maxNum = updatedExisting.reduce((max, b) => {
+        const n = parseInt(normalizeValveNumber(b.valvula), 10);
+        return !Number.isNaN(n) && n > max ? n : max;
+      }, 0);
+      const currNum = parseInt(normalizeValveNumber(currEntry.valvula), 10);
+      const nextNum = Math.max(maxNum, Number.isNaN(currNum) ? 0 : currNum) + 1;
+      const nextValveNum = nextNum < 10 ? `0${nextNum}` : `${nextNum}`;
+      const nextMod = currEntry.modulo || '1';
+      const catalogMatch = getAutoCatalogMatch(masterCatalogRef.current, nextMod, nextValveNum);
+      const nextTurno = catalogMatch?.turno
+        ? normalizeTurnoNumber(catalogMatch.turno)
+        : currEntry.turno || '1';
+      const nextVariedad = catalogMatch?.variedad || currEntry.variedad || 'Ventura';
+
+      const nextEntry = createZeroBasalEntry(
+        `B-${userTag}-${nextValveNum}-${nowMs}-${Math.floor(Math.random() * 1000)}`,
+        currEntry.fundo || prev.fundo || DEFAULT_HEADER_METADATA.fundo,
+        prev.evaluador || activeUserRef.current?.name || '',
+        nextValveNum,
+        nextMod,
+        nextTurno,
+        nextVariedad,
+      );
+      nextEntry.updatedAt = nowMs;
+
+      const nextList = [...updatedExisting, nextEntry];
+      const nextIdx = nextList.length - 1;
+      const nextState: AppState = {
+        ...prev,
+        seguimientoBasales: nextList,
+      };
+
+      setAppState(nextState);
+      setCurrentBasalIndex(nextIdx);
+      const res = await persistStateImmediately(nextState, true);
+
+      if (res.ok || res.statusText === 'Modo Local') {
+        const msg = `✓ Seguimiento Basales enviado: Válvula ${currEntry.valvula} guardada (${res.statusText}). Nueva ficha Válvula ${nextValveNum} lista.`;
+        setLastBasalSubmissionNotice(msg);
+        notify(msg);
+      } else {
+        const msg = `Guardado local listo (Basales Válvula ${currEntry.valvula}). Nota nube: ${res.statusText}`;
+        setLastBasalSubmissionNotice(msg);
+        notify(msg);
+      }
+    } finally {
+      setIsSubmittingBasal(false);
+    }
+  };
+
   const handleDeletePlantFromCurrentValve = (pIdx: number) => {
     const v = appState.valves[currentValveIndex];
     if (!v) return;
@@ -1481,7 +1875,7 @@ export default function App() {
         if (colId === 'modulo') return { ...v, ...baseStamp, modulo: cleanDigits || '1' };
         if (colId === 'turno') return { ...v, ...baseStamp, turno: cleanDigits };
         if (colId === 'variedad') return { ...v, ...baseStamp, variedad: value };
-        if (colId === 'valvula') return { ...v, ...baseStamp, nombre: cleanDigits };
+        if (colId === 'valvula') return { ...v, ...baseStamp, nombre: value.trim() };
 
         const trimmed = value.trim();
         const isEmpty = trimmed === '';
@@ -1553,7 +1947,13 @@ export default function App() {
         (colId === 'modulo' || colId === 'turno' || colId === 'variedad' || colId === 'valvula')
       ) {
         const headerVal =
-          colId === 'variedad' ? value : colId === 'modulo' ? cleanDigits || '1' : cleanDigits;
+          colId === 'variedad'
+            ? value
+            : colId === 'valvula'
+              ? value.trim()
+              : colId === 'modulo'
+                ? cleanDigits || '1'
+                : cleanDigits;
         return {
           ...prev,
           [colId]: headerVal,
@@ -1903,7 +2303,10 @@ export default function App() {
     setAppState(nextState);
     setCurrentValveIndex(0);
     setSelectedModuleFilter('ALL');
+    setCurrentBasalIndex(0);
+    setSelectedBasalModuleFilter('ALL');
     setLastSubmissionNotice(null);
+    setLastBasalSubmissionNotice(null);
     setModalUserOpen(false);
     notify(`Cambiado al usuario independiente: ${user.name}`);
 
@@ -2050,9 +2453,10 @@ export default function App() {
         activeUserRef.current && activeUserRef.current.id !== 'default'
           ? activeUserRef.current.name
           : '',
+        stateForExport.seguimientoBasales || [],
       );
       if (exportedRows === 0) {
-        notify('Aún no hay válvulas o plantas con datos ingresados para exportar al Excel.');
+        notify('Aún no hay válvulas, plantas o seguimientos basales con datos para exportar.');
       } else {
         notify(`Archivo Excel (.xlsx) descargado con ${exportedRows} fila(s) ingresadas.`);
       }
@@ -2083,6 +2487,7 @@ export default function App() {
       }
 
       const allValvesMap = new Map<string, ValveData>();
+      const allBasalesMap = new Map<string, BasalTrackingEntry>();
       let mergedWeekly: WeeklyModuleData = {};
       let mergedWeeklyTurno: WeeklyTurnoData = {};
       let mergedWeeklyDates: Record<string, string> = { ...currentLive.weeklyDates };
@@ -2120,6 +2525,18 @@ export default function App() {
           allValvesMap.set(uniqueKey, stampedValve);
         });
 
+        const wsBasales = normalizeBasalesList(state.seguimientoBasales || [], masterCatalog);
+        wsBasales.filter(hasBasalEntryInputData).forEach((b) => {
+          const stampedBasal: BasalTrackingEntry = {
+            ...b,
+            evaluador: b.evaluador || wsEvaluador,
+            fundo: b.fundo || wsFundo,
+            fechaEvaluacion: b.fechaEvaluacion || wsFechaEval,
+            fechaAnterior: b.fechaAnterior || wsFechaAnt,
+          };
+          allBasalesMap.set(`${user.id}::${b.id}`, stampedBasal);
+        });
+
         if (state.weeklyDates) {
           mergedWeeklyDates = { ...mergedWeeklyDates, ...normalizeWeeklyDates(state.weeklyDates) };
         }
@@ -2141,6 +2558,7 @@ export default function App() {
       });
 
       const combinedValves = Array.from(allValvesMap.values());
+      const combinedBasales = Array.from(allBasalesMap.values());
       const pruned = pruneModulesFromHistory(
         mergedWeekly,
         mergedWeeklyTurno,
@@ -2184,9 +2602,10 @@ export default function App() {
         currentLive.fundo,
         updatedWeeklyPlantHistory,
         'CONSOLIDADO_TODAS',
+        combinedBasales,
       );
       if (exportedRows === 0) {
-        notify('Ninguna evaluadora ha subido válvulas con datos todavía.');
+        notify('Ninguna evaluadora ha subido válvulas o seguimientos basales con datos todavía.');
       } else {
         notify(`Excel Consolidado descargado con ${exportedRows} fila(s) de todas las evaluadoras.`);
       }
@@ -2322,6 +2741,13 @@ export default function App() {
           >
             <i className="fa-solid fa-list-ol" /> 3. Matriz Brote a Brote (15 Brotes / Planta)
           </button>
+          <button
+            className={`view-btn ${currentView === 'basales' ? 'active' : ''}`}
+            id="btnViewBasales"
+            onClick={() => setCurrentView('basales')}
+          >
+            <i className="fa-solid fa-seedling" /> 4. Seguimiento Basales (3 Flujos · Brotes 1–5)
+          </button>
         </div>
 
         {currentView === 'valve' && (
@@ -2397,6 +2823,31 @@ export default function App() {
           <ShootsMatrixView
             valvesData={appState.valves}
             onUpdateShootDirect={handleUpdateShootValue}
+          />
+        )}
+
+        {currentView === 'basales' && (
+          <BasalesTrackingView
+            basalesData={appState.seguimientoBasales || []}
+            masterCatalog={masterCatalog}
+            currentIndex={currentBasalIndex}
+            selectedModuleFilter={selectedBasalModuleFilter}
+            fechaEvaluacion={appState.fechaEvaluacion}
+            fechaAnterior={appState.fechaAnterior}
+            growthRateBasis={appState.growthRateBasis}
+            onFilterByModule={handleFilterBasalesByModule}
+            onSelectEntry={handleSelectBasalEntry}
+            onAddNewEntry={handleAddNewBasalEntry}
+            onClearAllForNewDay={handleClearBasalesForNewDay}
+            onDeleteEntry={handleDeleteBasalEntry}
+            onUpdateEntryMeta={handleUpdateBasalMeta}
+            onUpdateEntryField={handleUpdateBasalField}
+            onUpdateShootValue={handleUpdateBasalShootValue}
+            onSubmitAndNext={() => void handleSubmitAndNextBasal()}
+            onResetCurrentToZero={handleResetCurrentBasalToZero}
+            isSubmitting={isSubmittingBasal}
+            lastSubmissionNotice={lastBasalSubmissionNotice}
+            onDismissSubmissionNotice={() => setLastBasalSubmissionNotice(null)}
           />
         )}
 

@@ -1,4 +1,5 @@
 import type {
+  BasalTrackingEntry,
   ChecklistItem,
   KpiCard,
   MasterCatalogItem,
@@ -57,6 +58,43 @@ export function createZeroPlant(num: number): PlantData {
   return {
     id: `P-${num}`,
     nombre: `Planta ${num}`,
+    cant_flujo1: '',
+    cant_flujo2: '',
+    cant_flujo3: '',
+    induccion: '',
+    inactivos: '',
+    vigorosos: '',
+    no_vigorosos: '',
+    basales: '',
+    retonos: '',
+    despunte: '',
+    altura_planta: '',
+    dias: 7,
+    observaciones: '',
+    flujo1: createZeroShoots(),
+    flujo2: createZeroShoots(),
+    flujo3: createZeroShoots(),
+  };
+}
+
+export function createZeroBasalEntry(
+  id: string,
+  fundo = 'Fundo Don Luis - Pisco',
+  evaluador = '',
+  valvula = '01',
+  modulo = '1',
+  turno = '1',
+  variedad = 'Ventura',
+): BasalTrackingEntry {
+  return {
+    id,
+    modulo,
+    turno,
+    valvula,
+    fundo,
+    variedad,
+    evaluador,
+    updatedAt: 0,
     cant_flujo1: '',
     cant_flujo2: '',
     cant_flujo3: '',

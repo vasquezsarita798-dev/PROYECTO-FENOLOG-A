@@ -1,4 +1,4 @@
-export type ViewMode = 'valve' | 'table' | 'shoots';
+export type ViewMode = 'valve' | 'table' | 'shoots' | 'basales';
 export type GrowthChartMetric = 'longitud' | 'diametro' | 'brotes' | 'flujos';
 export type FlushKey = 'flujo1' | 'flujo2' | 'flujo3';
 
@@ -49,7 +49,42 @@ export interface CloudWorkspaceSummary {
   userName: string;
   valvesWithDataCount: number;
   plantsWithDataCount: number;
+  basalesWithDataCount?: number;
   lastSubmittedAt?: string;
+}
+
+export interface BasalTrackingEntry {
+  id: string;
+  modulo: string;
+  turno?: string;
+  valvula: string;
+  fundo: string;
+  variedad: string;
+  evaluador?: string;
+  fechaEvaluacion?: string;
+  fechaAnterior?: string;
+  submittedAt?: string;
+  updatedAt?: number;
+  cant_flujo1?: NumericInput;
+  cant_flujo2?: NumericInput;
+  cant_flujo3?: NumericInput;
+  prev_long_f1?: NumericInput;
+  prev_long_f2?: NumericInput;
+  prev_long_f3?: NumericInput;
+  induccion?: NumericInput;
+  inactivos?: NumericInput;
+  vigorosos?: NumericInput;
+  no_vigorosos?: NumericInput;
+  basales?: NumericInput;
+  retonos?: NumericInput;
+  despunte?: NumericInput;
+  altura_planta?: NumericInput;
+  dias?: number;
+  observaciones?: string;
+  flujo1: ShootMeasurement[];
+  flujo2?: ShootMeasurement[];
+  flujo3: ShootMeasurement[];
+  brotes?: ShootMeasurement[];
 }
 
 export interface ValveData {
@@ -232,6 +267,8 @@ export interface AppState {
   valves: ValveData[];
   valvesById?: Record<string, ValveData>;
   deletedValveIds?: string[];
+  seguimientoBasales?: BasalTrackingEntry[];
+  deletedBasalesIds?: string[];
   weeklyModuleData: WeeklyModuleData;
   weeklyTurnoData?: WeeklyTurnoData;
   weeklyPlantHistory?: WeeklyPlantHistory;
