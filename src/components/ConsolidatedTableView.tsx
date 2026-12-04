@@ -180,6 +180,9 @@ export const ConsolidatedTableView: React.FC<ConsolidatedTableViewProps> = ({
                         step="any"
                         className={`cell-input ${isNum ? 'number' : ''}`}
                         value={val}
+                        onFocus={(e) => {
+                          if (col.id === 'modulo') e.currentTarget.select();
+                        }}
                         onChange={(e) =>
                           onUpdateFlatCell(row.vIdx, row.pIdx, col.id, e.target.value)
                         }

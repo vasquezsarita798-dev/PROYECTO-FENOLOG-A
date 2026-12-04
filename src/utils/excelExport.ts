@@ -44,6 +44,7 @@ export function exportToExcel(
   evaluador = '',
   fundo = '',
   weeklyPlantHistory: WeeklyPlantHistory = {},
+  fileLabel = '',
 ): number {
   const enteredValves = filterValvesWithInputData(valvesData);
   if (enteredValves.length === 0) {
@@ -68,6 +69,8 @@ export function exportToExcel(
     const fechaHoraSubida = formatUploadDateTime(v.submittedAt, v.updatedAt);
     const valveEvaluador = v.evaluador || evaluador || '';
     const valveFundo = v.fundo || fundo || '';
+    const valveFechaAnt = v.fechaAnterior || fechaAnterior;
+    const valveFechaEval = v.fechaEvaluacion || fechaEvaluacion;
     const valveTurno = v.turno || resolveValveTurno(v, masterCatalog);
 
     plants.forEach(({ plant: p }) => {
@@ -79,8 +82,8 @@ export function exportToExcel(
       wsShootsData.push({
         Fecha_Hora_Subida: fechaHoraSubida,
         Evaluador: valveEvaluador,
-        Fecha_Anterior: fechaAnterior,
-        Fecha_Evaluacion: fechaEvaluacion,
+        Fecha_Anterior: valveFechaAnt,
+        Fecha_Evaluacion: valveFechaEval,
         Fundo: valveFundo,
         Módulo: v.modulo,
         Turno: valveTurno,
@@ -256,7 +259,14 @@ export function exportToExcel(
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
   const datePart = fechaEvaluacion || now.toISOString().slice(0, 10);
-  const fileName = `Reiter_Fenologia_Sem${activeWeek}_${datePart}_${hh}-${mm}.xlsx`;
+  const safeLabel = fileLabel
+    ? `_${fileLabel
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '')}`
+    : '';
+  const fileName = `Reiter_Fenologia${safeLabel}_Sem${activeWeek}_${datePart}_${hh}-${mm}.xlsx`;
 
   try {
     const wbArray = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });

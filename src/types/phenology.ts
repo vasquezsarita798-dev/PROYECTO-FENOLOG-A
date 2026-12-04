@@ -37,6 +37,12 @@ export interface PlantData {
   customFields?: Record<string, string | number>;
 }
 
+export interface EvaluatorProfile {
+  id: string;
+  name: string;
+  createdAt?: string;
+}
+
 export interface ValveData {
   id: string;
   nombre: string;
@@ -45,6 +51,8 @@ export interface ValveData {
   fundo: string;
   variedad: string;
   evaluador?: string;
+  fechaEvaluacion?: string;
+  fechaAnterior?: string;
   submittedAt?: string;
   updatedAt?: number;
   plantas: PlantData[];

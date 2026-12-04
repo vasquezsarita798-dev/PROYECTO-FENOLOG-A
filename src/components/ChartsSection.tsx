@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Chart from 'chart.js/auto';
 import type { GrowthChartMetric, ValveData, WeeklyModuleData } from '../types/phenology';
-import { getSortedWeekKeys } from '../utils/calculations';
+import { getSortedWeekKeys, normalizeModuleNumber } from '../utils/calculations';
 
 interface ChartsSectionProps {
   valvesData: ValveData[];
@@ -9,6 +9,7 @@ interface ChartsSectionProps {
   titleCharts: string;
   isEditMode: boolean;
   onUpdateTitleCharts: (title: string) => void;
+  onRemoveHistoryModule?: (modulo: string) => void;
 }
 
 export const ChartsSection: React.FC<ChartsSectionProps> = ({
@@ -17,19 +18,45 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
   titleCharts,
   isEditMode,
   onUpdateTitleCharts,
+  onRemoveHistoryModule,
 }) => {
   const [currentGrowthMetric, setCurrentGrowthMetric] = useState<GrowthChartMetric>('longitud');
+  const [selectedGrowthModule, setSelectedGrowthModule] = useState<string>('ALL');
   const [selectedPhenoModule, setSelectedPhenoModule] = useState<string>('ALL');
+  const [showDeleteMod, setShowDeleteMod] = useState<boolean>(false);
 
   const growthCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const phenoCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const growthChartRef = useRef<Chart | null>(null);
   const phenoChartRef = useRef<Chart | null>(null);
 
-  const modules = useMemo(
-    () => Array.from(new Set(valvesData.map((v) => v.modulo || '1'))),
-    [valvesData],
-  );
+  const modules = useMemo(() => {
+    const modSet = new Set<string>();
+    valvesData.forEach((v) => {
+      modSet.add(normalizeModuleNumber(v.modulo));
+    });
+    Object.values(weeklyModuleData || {}).forEach((weekObj) => {
+      Object.keys(weekObj || {}).forEach((mKey) => {
+        modSet.add(normalizeModuleNumber(mKey));
+      });
+    });
+    if (modSet.size === 0) modSet.add('1');
+    return Array.from(modSet).sort((a, b) => {
+      const na = parseInt(a, 10);
+      const nb = parseInt(b, 10);
+      if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+      return a.localeCompare(b);
+    });
+  }, [valvesData, weeklyModuleData]);
+
+  useEffect(() => {
+    if (selectedGrowthModule !== 'ALL' && !modules.includes(selectedGrowthModule)) {
+      setSelectedGrowthModule('ALL');
+    }
+    if (selectedPhenoModule !== 'ALL' && !modules.includes(selectedPhenoModule)) {
+      setSelectedPhenoModule('ALL');
+    }
+  }, [modules, selectedGrowthModule, selectedPhenoModule]);
 
   // Initialize Chart.js instances once
   useEffect(() => {
@@ -84,6 +111,19 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
     const weeks = getSortedWeekKeys(weeklyModuleData);
     const palette = ['#1e3a8a', '#059669', '#d97706', '#7c3aed', '#e11d48', '#0891b2'];
+    const targetModules =
+      selectedGrowthModule === 'ALL'
+        ? modules
+        : modules.filter((m) => m === selectedGrowthModule);
+
+    const getWeekModStats = (weekName: string, mod: string) => {
+      const wObj = weeklyModuleData[weekName];
+      if (!wObj) return null;
+      if (wObj[mod]) return wObj[mod];
+      const matchedKey = Object.keys(wObj).find((k) => normalizeModuleNumber(k) === mod);
+      return matchedKey ? wObj[matchedKey] : null;
+    };
+
     let datasets: any[] = [];
     let yAxisTitle = '';
 
@@ -93,6 +133,10 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
     ): number | null => {
       const wObj = weeklyModuleData[weekName];
       if (!wObj) return null;
+      if (selectedGrowthModule !== 'ALL') {
+        const modStats = getWeekModStats(weekName, selectedGrowthModule);
+        return modStats && modStats[prop] !== undefined ? modStats[prop] : null;
+      }
       const mods = Object.keys(wObj);
       if (mods.length === 0) return null;
       let sum = 0;
@@ -108,12 +152,13 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
 
     if (currentGrowthMetric === 'longitud') {
       yAxisTitle = 'Longitud Promedio (cm)';
-      datasets = modules.map((mod, idx) => {
-        const color = palette[idx % palette.length];
+      datasets = targetModules.map((mod) => {
+        const colorIdx = Math.max(0, modules.indexOf(mod));
+        const color = palette[colorIdx % palette.length];
         return {
           label: `Módulo ${mod} - Longitud (cm)`,
           data: weeks.map((w) => {
-            const modObj = weeklyModuleData[w] ? weeklyModuleData[w][mod] : null;
+            const modObj = getWeekModStats(w, mod);
             return modObj ? modObj.long_global : null;
           }),
           borderColor: color,
@@ -127,12 +172,13 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       });
     } else if (currentGrowthMetric === 'diametro') {
       yAxisTitle = 'Diámetro Promedio (mm)';
-      datasets = modules.map((mod, idx) => {
-        const color = palette[idx % palette.length];
+      datasets = targetModules.map((mod) => {
+        const colorIdx = Math.max(0, modules.indexOf(mod));
+        const color = palette[colorIdx % palette.length];
         return {
           label: `Módulo ${mod} - Diámetro (mm)`,
           data: weeks.map((w) => {
-            const modObj = weeklyModuleData[w] ? weeklyModuleData[w][mod] : null;
+            const modObj = getWeekModStats(w, mod);
             return modObj ? modObj.diam_global : null;
           }),
           borderColor: color,
@@ -146,12 +192,13 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       });
     } else if (currentGrowthMetric === 'brotes') {
       yAxisTitle = 'Cantidad de Brotes / Planta (und)';
-      datasets = modules.map((mod, idx) => {
-        const color = palette[idx % palette.length];
+      datasets = targetModules.map((mod) => {
+        const colorIdx = Math.max(0, modules.indexOf(mod));
+        const color = palette[colorIdx % palette.length];
         return {
           label: `Módulo ${mod} - Brotes/Planta`,
           data: weeks.map((w) => {
-            const modObj = weeklyModuleData[w] ? weeklyModuleData[w][mod] : null;
+            const modObj = getWeekModStats(w, mod);
             return modObj ? modObj.brotes_planta : null;
           }),
           borderColor: color,
@@ -203,7 +250,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       yScale.title.text = yAxisTitle;
     }
     chart.update();
-  }, [weeklyModuleData, modules, currentGrowthMetric]);
+  }, [weeklyModuleData, modules, currentGrowthMetric, selectedGrowthModule]);
 
   // Update Weekly Phenology Chart
   useEffect(() => {
@@ -219,7 +266,12 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       const wObj = weeklyModuleData[weekName];
       if (!wObj) return 0;
       if (selectedPhenoModule !== 'ALL') {
-        return wObj[selectedPhenoModule] ? wObj[selectedPhenoModule][prop] || 0 : 0;
+        const modStats =
+          wObj[selectedPhenoModule] ||
+          wObj[
+            Object.keys(wObj).find((k) => normalizeModuleNumber(k) === selectedPhenoModule) || ''
+          ];
+        return modStats ? modStats[prop] || 0 : 0;
       }
       const mods = Object.keys(wObj);
       if (mods.length === 0) return 0;
@@ -290,11 +342,13 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
   }, [weeklyModuleData, selectedPhenoModule]);
 
   const renderGrowthChartTitle = () => {
+    const scopeText =
+      selectedGrowthModule === 'ALL' ? 'por Módulo' : `— Módulo ${selectedGrowthModule}`;
     if (currentGrowthMetric === 'longitud') {
       return (
         <>
           <i className="fa-solid fa-ruler-vertical" style={{ color: 'var(--primary)' }} />{' '}
-          Evolución Semanal de Longitud Promedio (cm) por Módulo
+          Evolución Semanal de Longitud Promedio (cm) {scopeText}
         </>
       );
     }
@@ -302,7 +356,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       return (
         <>
           <i className="fa-solid fa-circle-dot" style={{ color: 'var(--secondary)' }} />{' '}
-          Evolución Semanal de Diámetro Promedio (mm) por Módulo
+          Evolución Semanal de Diámetro Promedio (mm) {scopeText}
         </>
       );
     }
@@ -310,7 +364,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       return (
         <>
           <i className="fa-solid fa-spa" style={{ color: 'var(--warning)' }} /> Evolución Semanal
-          de Cantidad de Brotes por Planta por Módulo
+          de Cantidad de Brotes por Planta {scopeText}
         </>
       );
     }
@@ -318,6 +372,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
       <>
         <i className="fa-solid fa-layer-group" style={{ color: 'var(--accent)' }} /> Evolución
         Semanal de Longitud: 1er vs 2do vs 3er Flujo (cm)
+        {selectedGrowthModule !== 'ALL' ? ` — Módulo ${selectedGrowthModule}` : ''}
       </>
     );
   };
@@ -348,7 +403,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              marginBottom: '10px',
+              marginBottom: '8px',
               flexWrap: 'wrap',
               gap: '8px',
             }}
@@ -360,8 +415,9 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
               {renderGrowthChartTitle()}
             </h4>
 
-            <div className="chart-metric-selector-bar">
+            <div className="chart-metric-selector-bar" style={{ marginBottom: 0 }}>
               <button
+                type="button"
                 className={`chart-pill-btn ${currentGrowthMetric === 'longitud' ? 'active' : ''}`}
                 id="btnMetricLong"
                 onClick={() => setCurrentGrowthMetric('longitud')}
@@ -369,6 +425,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
                 <i className="fa-solid fa-ruler-vertical" /> Longitud (cm)
               </button>
               <button
+                type="button"
                 className={`chart-pill-btn ${currentGrowthMetric === 'diametro' ? 'active' : ''}`}
                 id="btnMetricDiam"
                 onClick={() => setCurrentGrowthMetric('diametro')}
@@ -376,6 +433,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
                 <i className="fa-solid fa-circle-dot" /> Diámetro (mm)
               </button>
               <button
+                type="button"
                 className={`chart-pill-btn ${currentGrowthMetric === 'brotes' ? 'active' : ''}`}
                 id="btnMetricBrotes"
                 onClick={() => setCurrentGrowthMetric('brotes')}
@@ -383,6 +441,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
                 <i className="fa-solid fa-spa" /> Cantidad Brotes/Pta
               </button>
               <button
+                type="button"
                 className={`chart-pill-btn ${currentGrowthMetric === 'flujos' ? 'active' : ''}`}
                 id="btnMetricFlujos"
                 onClick={() => setCurrentGrowthMetric('flujos')}
@@ -390,6 +449,85 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
                 <i className="fa-solid fa-layer-group" /> 1er vs 2do vs 3er Flujo
               </button>
             </div>
+          </div>
+
+          <div
+            className="chart-metric-selector-bar"
+            id="growthModuleSegmenter"
+            style={{
+              alignItems: 'center',
+              paddingTop: '8px',
+              borderTop: '1px dashed #e2e8f0',
+              marginBottom: '12px',
+            }}
+          >
+            <span
+              style={{
+                fontSize: '0.75rem',
+                fontWeight: 800,
+                color: '#475569',
+                textTransform: 'uppercase',
+                marginRight: '2px',
+              }}
+            >
+              <i className="fa-solid fa-cubes" /> Módulo:
+            </span>
+            <button
+              type="button"
+              className={`chart-pill-btn ${selectedGrowthModule === 'ALL' ? 'active' : ''}`}
+              onClick={() => setSelectedGrowthModule('ALL')}
+            >
+              Todos
+            </button>
+            {modules.map((m) => (
+              <div
+                key={m}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}
+              >
+                <button
+                  type="button"
+                  className={`chart-pill-btn ${selectedGrowthModule === m ? 'active' : ''}`}
+                  onClick={() => setSelectedGrowthModule(m)}
+                >
+                  Módulo {m}
+                </button>
+                {(isEditMode || showDeleteMod) && onRemoveHistoryModule && modules.length > 1 && (
+                  <button
+                    type="button"
+                    className="action-icon-btn"
+                    style={{
+                      color: '#dc2626',
+                      fontSize: '0.78rem',
+                      padding: '2px 5px',
+                      borderRadius: '999px',
+                    }}
+                    onClick={() => onRemoveHistoryModule(m)}
+                    title={`Eliminar Módulo ${m} del historial semanal`}
+                  >
+                    <i className="fa-solid fa-xmark" />
+                  </button>
+                )}
+              </div>
+            ))}
+            {onRemoveHistoryModule && modules.length > 1 && !isEditMode && (
+              <button
+                type="button"
+                className={`chart-pill-btn ${showDeleteMod ? 'active' : ''}`}
+                style={{
+                  marginLeft: 'auto',
+                  fontSize: '0.72rem',
+                  padding: '4px 9px',
+                  borderColor: showDeleteMod ? '#dc2626' : '#cbd5e1',
+                  background: showDeleteMod ? '#dc2626' : '#f8fafc',
+                  color: showDeleteMod ? '#ffffff' : '#64748b',
+                }}
+                onClick={() => setShowDeleteMod((prev) => !prev)}
+                title="Mostrar botón para eliminar módulos erróneos del historial"
+              >
+                <i className="fa-solid fa-trash-can" />{' '}
+                {showDeleteMod ? 'Listo' : 'Quitar módulo'}
+              </button>
+            )}
           </div>
 
           <div className="chart-wrapper">
@@ -403,8 +541,10 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({
               textAlign: 'center',
             }}
           >
-            <i className="fa-solid fa-circle-info" /> Cada línea muestra la evolución semanal de la
-            variable elegida por Módulo (escala independiente y limpia).
+            <i className="fa-solid fa-circle-info" />{' '}
+            {selectedGrowthModule === 'ALL'
+              ? 'Cada línea muestra la evolución semanal de la variable elegida por Módulo (escala independiente y limpia).'
+              : `Mostrando únicamente los datos semanales del Módulo ${selectedGrowthModule}.`}
           </div>
         </div>
 

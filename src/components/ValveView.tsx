@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { createZeroShoots } from '../data/defaults';
 import type {
   FlushKey,
@@ -94,6 +94,20 @@ export const ValveView: React.FC<ValveViewProps> = ({
   const currentValve = valvesData[currentValveIndex];
   const diasTranscurridos = getDaysBetweenDates(fechaAnterior, fechaEvaluacion);
   const submittedCount = valvesData.filter((v) => Boolean(v.submittedAt)).length;
+  const [draftModulo, setDraftModulo] = useState(currentValve?.modulo || '1');
+
+  useEffect(() => {
+    setDraftModulo(currentValve?.modulo || '1');
+  }, [currentValve?.id, currentValve?.modulo]);
+
+  const commitValveModulo = () => {
+    if (!currentValve) return;
+    const cleaned = draftModulo.replace(/\D+/g, '').trim() || '1';
+    setDraftModulo(cleaned);
+    if (cleaned !== currentValve.modulo) {
+      onUpdateValveMeta(currentValveIndex, 'modulo', cleaned);
+    }
+  };
 
   const formatSubmittedTime = (iso?: string) => {
     if (!iso) return '';
@@ -300,14 +314,15 @@ export const ValveView: React.FC<ValveViewProps> = ({
                   pattern="[0-9]*"
                   className="form-input"
                   style={{ width: '58px', padding: '4px 6px', fontSize: '0.82rem', fontWeight: 700, textAlign: 'center' }}
-                  value={currentValve.modulo}
-                  onChange={(e) =>
-                    onUpdateValveMeta(
-                      currentValveIndex,
-                      'modulo',
-                      e.target.value.replace(/\D+/g, ''),
-                    )
-                  }
+                  value={draftModulo}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setDraftModulo(e.target.value.replace(/\D+/g, ''))}
+                  onBlur={commitValveModulo}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
                   title="Número de módulo (sincronizado con la cabecera)"
                 />
               </div>

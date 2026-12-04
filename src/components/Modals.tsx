@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { MasterCatalogItem } from '../types/phenology';
+import type { EvaluatorProfile, MasterCatalogItem } from '../types/phenology';
 import { parseCatalogFromExcelText } from '../utils/calculations';
 
 interface NewMetricModalProps {
@@ -808,6 +808,192 @@ export const ActionDialogModal: React.FC<ActionDialogModalProps> = ({
           >
             {dialog.mode === 'confirm' ? 'Confirmar' : 'Aceptar'}
           </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface EvaluatorProfileModalProps {
+  open: boolean;
+  mandatory: boolean;
+  activeUser: EvaluatorProfile | null;
+  users: EvaluatorProfile[];
+  isLoadingUsers: boolean;
+  onClose: () => void;
+  onSelectUser: (user: EvaluatorProfile) => void;
+  onCreateUser: (name: string) => void;
+  onExportConsolidatedExcel: () => void;
+}
+
+export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
+  open,
+  mandatory,
+  activeUser,
+  users,
+  isLoadingUsers,
+  onClose,
+  onSelectUser,
+  onCreateUser,
+  onExportConsolidatedExcel,
+}) => {
+  const [newName, setNewName] = useState('');
+
+  if (!open) return null;
+
+  const handleCreate = () => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    onCreateUser(trimmed);
+    setNewName('');
+  };
+
+  return (
+    <div className="modal-overlay active" id="modalEvaluatorProfile">
+      <div className="modal-content" style={{ maxWidth: '500px' }}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <i className="fa-solid fa-user-shield" style={{ color: 'var(--primary)' }} /> Usuario
+            Independiente de Evaluadora
+          </div>
+          {!mandatory && (
+            <button
+              style={{ border: 'none', background: 'none', fontSize: '1.2rem', cursor: 'pointer' }}
+              onClick={onClose}
+            >
+              &times;
+            </button>
+          )}
+        </div>
+
+        <div className="modal-body">
+          <div
+            style={{
+              background: '#eff6ff',
+              border: '1px solid #bfdbfe',
+              borderRadius: '10px',
+              padding: '10px 12px',
+              fontSize: '0.84rem',
+              color: '#1e3a8a',
+              lineHeight: 1.45,
+            }}
+          >
+            Cada evaluadora trabaja en su <b>propio espacio independiente</b> para que sus datos
+            nunca se mezclen ni se borren al subir al mismo tiempo.
+          </div>
+
+          <div className="form-group">
+            <label>Crear nuevo usuario (Nombre de Evaluadora):</label>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <input
+                type="text"
+                className="form-input"
+                style={{ flex: 1 }}
+                placeholder="Ej. Sarita Vásquez, Nélida Marquina..."
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleCreate();
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={handleCreate}
+                disabled={!newName.trim()}
+              >
+                <i className="fa-solid fa-user-plus" /> Crear y Entrar
+              </button>
+            </div>
+          </div>
+
+          <div className="form-group">
+            <label>
+              Seleccionar usuario existente {isLoadingUsers ? '(cargando...)' : ''}:
+            </label>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+                maxHeight: '210px',
+                overflowY: 'auto',
+              }}
+            >
+              {users.length === 0 ? (
+                <div style={{ fontSize: '0.82rem', color: '#64748b', padding: '6px 0' }}>
+                  Aún no hay evaluadoras creadas. Crea tu usuario arriba para comenzar.
+                </div>
+              ) : (
+                users.map((u) => {
+                  const isActive = activeUser?.id === u.id;
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      className={`btn ${isActive ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{
+                        justifyContent: 'space-between',
+                        width: '100%',
+                        padding: '9px 12px',
+                      }}
+                      onClick={() => onSelectUser(u)}
+                    >
+                      <span>
+                        <i className="fa-solid fa-user" /> {u.name}
+                      </span>
+                      {isActive && (
+                        <span style={{ fontSize: '0.75rem', fontWeight: 700 }}>ACTIVO</span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+
+              <button
+                type="button"
+                className={`btn ${activeUser?.id === 'default' ? 'btn-primary' : 'btn-secondary'}`}
+                style={{
+                  justifyContent: 'space-between',
+                  width: '100%',
+                  padding: '8px 12px',
+                  marginTop: '4px',
+                  borderStyle: 'dashed',
+                }}
+                onClick={() =>
+                  onSelectUser({ id: 'default', name: 'Espacio General (Anterior)' })
+                }
+              >
+                <span>
+                  <i className="fa-solid fa-database" /> Espacio General (Anterior)
+                </span>
+                {activeUser?.id === 'default' && (
+                  <span style={{ fontSize: '0.75rem', fontWeight: 700 }}>ACTIVO</span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div
+            style={{
+              borderTop: '1px dashed #cbd5e1',
+              paddingTop: '12px',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '8px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <button
+              type="button"
+              className="btn btn-success"
+              style={{ width: '100%', justifyContent: 'center' }}
+              onClick={onExportConsolidatedExcel}
+            >
+              <i className="fa-solid fa-users" /> Descargar Excel Consolidado (Todas las Evaluadoras)
+            </button>
+          </div>
         </div>
       </div>
     </div>

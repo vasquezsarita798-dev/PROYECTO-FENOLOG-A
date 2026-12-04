@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { GrowthRateBasis } from '../types/phenology';
 import { formatDisplayDate, getDaysBetweenDates } from '../utils/calculations';
 
@@ -72,6 +72,19 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
   const diasTranscurridos = getDaysBetweenDates(fechaAnterior, fechaEvaluacion);
   const isInvertedDates =
     Boolean(fechaAnterior && fechaEvaluacion) && fechaAnterior > fechaEvaluacion;
+  const [draftModulo, setDraftModulo] = useState(modulo);
+
+  useEffect(() => {
+    setDraftModulo(modulo);
+  }, [modulo]);
+
+  const commitModulo = () => {
+    const cleaned = draftModulo.replace(/\D+/g, '').trim() || '1';
+    setDraftModulo(cleaned);
+    if (cleaned !== modulo) {
+      onUpdateField('modulo', cleaned);
+    }
+  };
 
   return (
     <section className="header-card" id="headerSection">
@@ -285,8 +298,15 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
             className="meta-value"
             style={{ background: 'transparent', width: '100%' }}
             placeholder="1"
-            value={modulo}
-            onChange={(e) => onUpdateField('modulo', e.target.value.replace(/\D+/g, ''))}
+            value={draftModulo}
+            onFocus={(e) => e.currentTarget.select()}
+            onChange={(e) => setDraftModulo(e.target.value.replace(/\D+/g, ''))}
+            onBlur={commitModulo}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              }
+            }}
             title="Ingresa solo el número de módulo"
           />
         </div>

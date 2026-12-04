@@ -134,6 +134,117 @@ export function normalizeWeeklyTurnoData(data: WeeklyTurnoData): WeeklyTurnoData
   return result;
 }
 
+export const LEGACY_NON_EXISTENT_MODULES = ['10', '11', '101'];
+
+export function pruneModulesFromHistory(
+  weeklyModuleData: WeeklyModuleData,
+  weeklyTurnoData: WeeklyTurnoData,
+  weeklyPlantHistory: WeeklyPlantHistory = {},
+  modulesToRemove: string[] = LEGACY_NON_EXISTENT_MODULES,
+): {
+  weeklyModuleData: WeeklyModuleData;
+  weeklyTurnoData: WeeklyTurnoData;
+  weeklyPlantHistory: WeeklyPlantHistory;
+  changed: boolean;
+} {
+  const removeSet = new Set(modulesToRemove.map((m) => normalizeModuleNumber(m)));
+  let changed = false;
+
+  const cleanModuleData: WeeklyModuleData = {};
+  Object.entries(weeklyModuleData || {}).forEach(([weekKey, weekObj]) => {
+    const cleanWeek: Record<string, WeeklyModuleStats> = {};
+    Object.entries(weekObj || {}).forEach(([mKey, stats]) => {
+      if (removeSet.has(normalizeModuleNumber(mKey))) {
+        changed = true;
+      } else {
+        cleanWeek[mKey] = stats;
+      }
+    });
+    cleanModuleData[weekKey] = cleanWeek;
+  });
+
+  const cleanTurnoData: WeeklyTurnoData = {};
+  Object.entries(weeklyTurnoData || {}).forEach(([weekKey, weekMap]) => {
+    const cleanWeek: Record<string, WeeklyTurnoStats> = {};
+    Object.entries(weekMap || {}).forEach(([mtKey, stats]) => {
+      const modFromStats = stats?.modulo
+        ? normalizeModuleNumber(stats.modulo)
+        : normalizeModuleNumber(mtKey.split('||')[0]);
+      if (removeSet.has(modFromStats)) {
+        changed = true;
+      } else {
+        cleanWeek[mtKey] = stats;
+      }
+    });
+    cleanTurnoData[weekKey] = cleanWeek;
+  });
+
+  const cleanPlantHistory: WeeklyPlantHistory = {};
+  Object.entries(weeklyPlantHistory || {}).forEach(([weekKey, weekMap]) => {
+    const cleanWeek: Record<string, PlantLengthHistoryEntry> = {};
+    Object.entries(weekMap || {}).forEach(([pKey, entry]) => {
+      if (entry && removeSet.has(normalizeModuleNumber(entry.modulo))) {
+        changed = true;
+      } else {
+        cleanWeek[pKey] = entry;
+      }
+    });
+    if (Object.keys(cleanWeek).length > 0) {
+      cleanPlantHistory[weekKey] = cleanWeek;
+    }
+  });
+
+  return {
+    weeklyModuleData: cleanModuleData,
+    weeklyTurnoData: cleanTurnoData,
+    weeklyPlantHistory: cleanPlantHistory,
+    changed,
+  };
+}
+
+export function cleanupOrphanedModuleInActiveWeek(
+  weeklyModuleData: WeeklyModuleData,
+  weeklyTurnoData: WeeklyTurnoData,
+  activeWeek: string,
+  oldMod: string,
+  remainingValves: ValveData[],
+): {
+  weeklyModuleData: WeeklyModuleData;
+  weeklyTurnoData: WeeklyTurnoData;
+} {
+  const normOld = normalizeModuleNumber(oldMod);
+  const normWeek = normalizeWeekKey(activeWeek);
+  const stillExists = remainingValves.some((v) => normalizeModuleNumber(v.modulo) === normOld);
+  if (stillExists) {
+    return { weeklyModuleData, weeklyTurnoData };
+  }
+
+  const nextModData: WeeklyModuleData = { ...weeklyModuleData };
+  if (nextModData[normWeek]) {
+    const filteredWeek: Record<string, WeeklyModuleStats> = {};
+    Object.entries(nextModData[normWeek]).forEach(([k, val]) => {
+      if (normalizeModuleNumber(k) !== normOld) {
+        filteredWeek[k] = val;
+      }
+    });
+    nextModData[normWeek] = filteredWeek;
+  }
+
+  const nextTurnoData: WeeklyTurnoData = { ...weeklyTurnoData };
+  if (nextTurnoData[normWeek]) {
+    const filteredTurno: Record<string, WeeklyTurnoStats> = {};
+    Object.entries(nextTurnoData[normWeek]).forEach(([k, val]) => {
+      const m = val?.modulo ? normalizeModuleNumber(val.modulo) : normalizeModuleNumber(k.split('||')[0]);
+      if (m !== normOld) {
+        filteredTurno[k] = val;
+      }
+    });
+    nextTurnoData[normWeek] = filteredTurno;
+  }
+
+  return { weeklyModuleData: nextModData, weeklyTurnoData: nextTurnoData };
+}
+
 export function normalizeWeeklyDates(dates: Record<string, string>): Record<string, string> {
   const result: Record<string, string> = {};
   Object.keys(dates || {}).forEach((k) => {
@@ -338,6 +449,11 @@ export function isUntouchedDemoValve(valve: ValveData): boolean {
   if (!['V-01', 'V-02', 'V-03'].includes(valve.id)) return false;
   const firstObs = valve.plantas?.[0]?.observaciones || '';
   return LEGACY_DEMO_OBSERVATIONS.has(firstObs);
+}
+
+export function hasValveInputData(valve: ValveData): boolean {
+  if (isUntouchedDemoValve(valve)) return false;
+  return (valve.plantas || []).some((plant) => hasPlantInputData(plant));
 }
 
 export function filterValvesWithInputData(

@@ -12,17 +12,117 @@ import {
   persistentMultipleTabManager,
   serverTimestamp,
   setDoc,
+  updateDoc,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { STORAGE_KEY_APIKEY } from '../data/defaults';
+import { STORAGE_KEY_APIKEY, STORAGE_KEY_USERS_LIST } from '../data/defaults';
 import type {
   AppState,
+  EvaluatorProfile,
   MasterCatalogItem,
   ValveData,
   WeeklyPlantHistory,
 } from '../types/phenology';
 import { extractPlantHistoryFromValves, normalizeWeekKey } from '../utils/calculations';
+
+export const DEFAULT_USER_PROFILE: EvaluatorProfile = {
+  id: 'default',
+  name: 'Espacio General (Anterior)',
+};
+
+export function sanitizeEvaluatorId(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  return `u_${slug || 'evaluadora'}`;
+}
+
+export function getEvaluationDocId(userId?: string): string {
+  if (!userId || userId === 'default') return 'reiter_fenologia';
+  return `reiter_fenologia__${userId}`;
+}
+
+function loadCachedEvaluators(): EvaluatorProfile[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_USERS_LIST);
+    if (raw) {
+      const parsed = JSON.parse(raw) as EvaluatorProfile[];
+      if (Array.isArray(parsed)) return parsed.filter((u) => u && u.id && u.name);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function saveCachedEvaluators(users: EvaluatorProfile[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_USERS_LIST, JSON.stringify(users));
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchRegisteredEvaluators(): Promise<EvaluatorProfile[]> {
+  const cached = loadCachedEvaluators();
+  if (!firestoreDb) return cached;
+  try {
+    const docRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia__usuarios');
+    const snap = await getDoc(docRef);
+    const map = new Map<string, EvaluatorProfile>();
+    cached.forEach((u) => map.set(u.id, u));
+    if (snap.exists()) {
+      const data = snap.data() as { usuarios?: EvaluatorProfile[] };
+      (data.usuarios || []).forEach((u) => {
+        if (u && u.id && u.name && u.id !== 'default') {
+          map.set(u.id, u);
+        }
+      });
+    }
+    const merged = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    saveCachedEvaluators(merged);
+    return merged;
+  } catch (err) {
+    console.warn('No se pudo cargar lista de evaluadoras:', err);
+    return cached;
+  }
+}
+
+export async function registerEvaluatorProfile(name: string): Promise<EvaluatorProfile> {
+  const cleanName = name.trim();
+  const id = sanitizeEvaluatorId(cleanName);
+  const existingList = await fetchRegisteredEvaluators();
+  const existing = existingList.find((u) => u.id === id);
+  const profile: EvaluatorProfile = existing
+    ? { ...existing, name: cleanName }
+    : { id, name: cleanName, createdAt: new Date().toISOString() };
+
+  const map = new Map<string, EvaluatorProfile>();
+  existingList.forEach((u) => map.set(u.id, u));
+  map.set(profile.id, profile);
+  const updatedList = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  saveCachedEvaluators(updatedList);
+
+  if (firestoreDb) {
+    try {
+      const docRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia__usuarios');
+      await setDoc(
+        docRef,
+        { usuarios: updatedList, updatedAt: serverTimestamp() },
+        { merge: true },
+      );
+    } catch (err) {
+      console.warn('No se pudo guardar usuario en Firestore:', err);
+    }
+  }
+  return profile;
+}
 
 export const DEFAULT_FIREBASE_CONFIG = {
   apiKey: 'AIzaSyAHa7VagCe3BNRkJSh3SNgfYzCRF64KBMQ',
@@ -93,11 +193,12 @@ export function subscribeToEvaluationDoc(
   onData: (state: Partial<AppState>) => void,
   onMissing: () => void,
   onStatus: (online: boolean, text: string) => void,
+  userId = 'default',
 ): Unsubscribe | null {
   if (!firestoreDb) return null;
 
   try {
-    const docRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia');
+    const docRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
     return onSnapshot(
       docRef,
       (snap) => {
@@ -128,6 +229,7 @@ export function subscribeToEvaluationDoc(
 export async function saveStateToFirestore(
   state: AppState,
   dirtyValveIds?: string[],
+  userId = 'default',
 ): Promise<{
   ok: boolean;
   statusText: string;
@@ -146,8 +248,11 @@ export async function saveStateToFirestore(
     } = cleanState;
     void _ignoredMap;
 
+    const isDedicatedUser = Boolean(userId && userId !== 'default');
     const dirtySet =
-      dirtyValveIds && dirtyValveIds.length > 0 ? new Set(dirtyValveIds) : null;
+      !isDedicatedUser && dirtyValveIds && dirtyValveIds.length > 0
+        ? new Set(dirtyValveIds)
+        : null;
     const partialValvesById: Record<string, AppState['valves'][number]> = {};
     cleanState.valves.forEach((v) => {
       if (!dirtySet || dirtySet.has(v.id)) {
@@ -157,23 +262,43 @@ export async function saveStateToFirestore(
 
     const payload: Record<string, unknown> = {
       ...metadataWithoutValves,
+      valves: _allValves,
       ultimaActualizacion: serverTimestamp(),
     };
-
-    // Only write the full valves array on initial/full saves (when dirtySet is null);
-    // during targeted phone edits, merge only the modified valves under valvesById so
-    // simultaneous phones editing other valves never overwrite each other.
-    if (!dirtySet) {
-      payload.valves = _allValves;
-    }
     if (Object.keys(partialValvesById).length > 0) {
       payload.valvesById = partialValvesById;
     }
 
-    const evalDocRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia');
-    const writeEvalPromise = setDoc(evalDocRef, payload, { merge: true });
+    const evalDocRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
+    const updatePayload: Record<string, unknown> = {
+      ...metadataWithoutValves,
+      ultimaActualizacion: serverTimestamp(),
+    };
+    const canUseDotPaths =
+      Boolean(dirtySet) && Object.keys(partialValvesById).every((id) => !id.includes('.'));
+
+    if (!dirtySet) {
+      updatePayload.valves = _allValves;
+      updatePayload.valvesById = partialValvesById;
+    } else if (canUseDotPaths) {
+      Object.entries(partialValvesById).forEach(([id, valve]) => {
+        updatePayload[`valvesById.${id}`] = valve;
+      });
+    } else if (Object.keys(partialValvesById).length > 0) {
+      updatePayload.valvesById = partialValvesById;
+    }
+
+    const writeEvalPromise = updateDoc(evalDocRef, updatePayload).catch(async (err: unknown) => {
+      const code = (err as { code?: string })?.code;
+      if (code === 'not-found') {
+        await setDoc(evalDocRef, payload, { merge: true });
+        return;
+      }
+      throw err;
+    });
 
     const safeWeek = (cleanState.activeWeek || '').trim();
+    const histDocId = isDedicatedUser ? `${userId}__${safeWeek}` : safeWeek;
     const histPayload: Record<string, unknown> = {
       semana: safeWeek,
       fecha: new Date().toISOString(),
@@ -189,7 +314,7 @@ export async function saveStateToFirestore(
 
     const writeHistPromise = safeWeek
       ? setDoc(
-          doc(collection(firestoreDb, 'evaluaciones_historicas'), safeWeek),
+          doc(collection(firestoreDb, 'evaluaciones_historicas'), histDocId),
           histPayload,
           { merge: true },
         )
@@ -230,7 +355,7 @@ export async function saveStateToFirestore(
   }
 }
 
-export async function reloadStateFromFirestore(): Promise<{
+export async function reloadStateFromFirestore(userId = 'default'): Promise<{
   exists: boolean;
   data?: Partial<AppState>;
   error?: string;
@@ -239,7 +364,7 @@ export async function reloadStateFromFirestore(): Promise<{
     return { exists: false, error: 'Firestore no está inicializado.' };
   }
   try {
-    const docRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia');
+    const docRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
     const snap = await getDoc(docRef);
     if (snap.exists()) {
       return { exists: true, data: snap.data() as Partial<AppState> };
@@ -250,6 +375,33 @@ export async function reloadStateFromFirestore(): Promise<{
       exists: false,
       error: e instanceof Error ? e.message : 'Error desconocido al consultar Firestore',
     };
+  }
+}
+
+export async function fetchAllEvaluatorsWorkspaces(): Promise<
+  { user: EvaluatorProfile; state: Partial<AppState> }[]
+> {
+  if (!firestoreDb) return [];
+  try {
+    const users = await fetchRegisteredEvaluators();
+    const targets: EvaluatorProfile[] = [...users, DEFAULT_USER_PROFILE];
+    const results = await Promise.all(
+      targets.map(async (u) => {
+        try {
+          const snap = await getDoc(doc(firestoreDb!, 'evaluaciones', getEvaluationDocId(u.id)));
+          if (!snap.exists()) return null;
+          return { user: u, state: snap.data() as Partial<AppState> };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return results.filter(
+      (item): item is { user: EvaluatorProfile; state: Partial<AppState> } => item !== null,
+    );
+  } catch (err) {
+    console.warn('No se pudieron consultar workspaces de evaluadoras:', err);
+    return [];
   }
 }
 
@@ -307,10 +459,10 @@ export async function loadHistoricalWeeksFromFirestore(
   }
 }
 
-export async function deleteEvaluationDocFromFirestore(): Promise<void> {
+export async function deleteEvaluationDocFromFirestore(userId = 'default'): Promise<void> {
   if (!firestoreDb) return;
   try {
-    const docRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia');
+    const docRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
     await deleteDoc(docRef);
   } catch (e) {
     console.warn('Error al eliminar documento en Firestore:', e);

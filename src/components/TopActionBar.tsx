@@ -2,11 +2,14 @@ import React, { useState } from 'react';
 
 interface TopActionBarProps {
   isEditMode: boolean;
+  activeUserName: string;
+  onOpenUserSelector: () => void;
   onToggleEditMode: () => void;
   onAddNewValve: () => void;
   onOpenNewMetric: () => void;
   onOpenNewColumn: () => void;
   onExportExcel: () => void;
+  onExportConsolidatedExcel: () => void;
   onPrint: () => void;
   onOpenMasterCatalog: () => void;
   onOpenFirebaseConfig: () => void;
@@ -16,11 +19,14 @@ interface TopActionBarProps {
 
 export const TopActionBar: React.FC<TopActionBarProps> = ({
   isEditMode,
+  activeUserName,
+  onOpenUserSelector,
   onToggleEditMode,
   onAddNewValve,
   onOpenNewMetric,
   onOpenNewColumn,
   onExportExcel,
+  onExportConsolidatedExcel,
   onPrint,
   onOpenMasterCatalog,
   onOpenFirebaseConfig,
@@ -44,6 +50,22 @@ export const TopActionBar: React.FC<TopActionBarProps> = ({
 
         <div className="mobile-bar-quick-actions">
           <button
+            className="btn btn-secondary btn-sm"
+            style={{
+              background: '#eff6ff',
+              borderColor: '#93c5fd',
+              color: '#1e3a8a',
+              maxWidth: '130px',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            onClick={onOpenUserSelector}
+            title="Cambiar o crear usuario de evaluadora"
+          >
+            <i className="fa-solid fa-user-check" /> {activeUserName}
+          </button>
+          <button
             className="btn btn-success btn-sm"
             onClick={onExportExcel}
             title="Descargar como archivo Excel (.xlsx)"
@@ -63,6 +85,20 @@ export const TopActionBar: React.FC<TopActionBarProps> = ({
       </div>
 
       <div className={`bar-buttons ${mobileMenuOpen ? 'mobile-open' : ''}`}>
+        <button
+          className="btn btn-secondary"
+          style={{
+            background: '#eff6ff',
+            borderColor: '#60a5fa',
+            color: '#1e3a8a',
+            fontWeight: 800,
+          }}
+          onClick={onOpenUserSelector}
+          title="Cada evaluadora trabaja en su propio usuario independiente sin mezclarse"
+        >
+          <i className="fa-solid fa-user-check" /> Usuario: {activeUserName}
+        </button>
+
         <button
           className={`btn btn-edit-mode ${isEditMode ? 'active' : ''}`}
           id="btnToggleEdit"
@@ -114,9 +150,18 @@ export const TopActionBar: React.FC<TopActionBarProps> = ({
         <button
           className="btn btn-success desktop-excel-btn"
           onClick={onExportExcel}
-          title="Descargar como archivo Excel (.xlsx) con hojas detalladas"
+          title="Descargar Excel solo de este usuario"
         >
           <i className="fa-solid fa-file-excel" /> Descargar Excel
+        </button>
+
+        <button
+          className="btn btn-secondary"
+          style={{ color: '#065f46', borderColor: '#34d399', background: '#ecfdf5' }}
+          onClick={onExportConsolidatedExcel}
+          title="Descargar Excel consolidado uniendo lo que subieron todas las evaluadoras"
+        >
+          <i className="fa-solid fa-users" /> Excel Consolidado
         </button>
 
         <button

@@ -12,6 +12,8 @@ import type {
 export const STORAGE_KEY_STATE = 'reiter_fenologia_semanal_v5';
 export const STORAGE_KEY_CATALOG = 'reiter_master_catalog_v1';
 export const STORAGE_KEY_APIKEY = 'reiter_firebase_apikey';
+export const STORAGE_KEY_ACTIVE_USER = 'reiter_active_user_v1';
+export const STORAGE_KEY_USERS_LIST = 'reiter_users_registry_v1';
 
 export function createDefaultShoots(baseLong: number, baseDiam: number): ShootMeasurement[] {
   return [

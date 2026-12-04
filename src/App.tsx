@@ -7,6 +7,7 @@ import { HeaderSection } from './components/HeaderSection';
 import { KpisSection } from './components/KpisSection';
 import {
   ActionDialogModal,
+  EvaluatorProfileModal,
   FirebaseModal,
   MasterCatalogModal,
   NewColumnModal,
@@ -28,16 +29,21 @@ import {
   DEFAULT_VALVES_DATA,
   DEFAULT_WEEKLY_DATES,
   DEFAULT_WEEKLY_MODULE_DATA,
+  STORAGE_KEY_ACTIVE_USER,
   STORAGE_KEY_CATALOG,
   STORAGE_KEY_STATE,
 } from './data/defaults';
 import {
+  DEFAULT_USER_PROFILE,
   deleteEvaluationDocFromFirestore,
   extractAndSaveCustomFirebaseKey,
+  fetchAllEvaluatorsWorkspaces,
+  fetchRegisteredEvaluators,
   getActiveFirebaseApiKey,
   hasConfiguredFirebaseKey,
   initFirestoreClient,
   loadHistoricalWeeksFromFirestore,
+  registerEvaluatorProfile,
   reloadStateFromFirestore,
   saveStateToFirestore,
   subscribeToEvaluationDoc,
@@ -46,6 +52,7 @@ import type {
   AppState,
   ChecklistItem,
   CustomSection,
+  EvaluatorProfile,
   FlushKey,
   GrowthRateBasis,
   KpiCard,
@@ -57,16 +64,20 @@ import type {
   ViewMode,
   WeeklyModuleData,
   WeeklyPlantHistory,
+  WeeklyTurnoData,
 } from './types/phenology';
 import {
   addDaysToYmd,
   calculateMetricsAndWeeklyUpdate,
+  cleanupOrphanedModuleInActiveWeek,
   extractPlantHistoryFromValves,
+  filterValvesWithInputData,
   getAutoCatalogMatch,
   getPreviousWeekKey,
   getShootsAvg,
   getSortedWeekKeys,
   hasShootMeasurements,
+  LEGACY_NON_EXISTENT_MODULES,
   normalizeMasterCatalog,
   normalizeModuleNumber,
   normalizeTurnoNumber,
@@ -76,9 +87,28 @@ import {
   normalizeWeeklyDates,
   normalizeWeeklyModuleData,
   normalizeWeeklyTurnoData,
+  pruneModulesFromHistory,
   resolveValveTurno,
 } from './utils/calculations';
 import { exportToExcel } from './utils/excelExport';
+
+function getStateStorageKey(userId?: string): string {
+  if (!userId || userId === 'default') return STORAGE_KEY_STATE;
+  return `${STORAGE_KEY_STATE}__${userId}`;
+}
+
+function loadInitialActiveUser(): EvaluatorProfile | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_ACTIVE_USER);
+    if (raw) {
+      const parsed = JSON.parse(raw) as EvaluatorProfile;
+      if (parsed && parsed.id && parsed.name) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 function mergeWeeklyPlantHistory(
   base?: WeeklyPlantHistory,
@@ -138,20 +168,37 @@ function loadInitialMasterCatalog(): MasterCatalogItem[] {
   return JSON.parse(JSON.stringify(DEFAULT_MASTER_CATALOG));
 }
 
-function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
+function buildInitialAppState(
+  catalog: MasterCatalogItem[],
+  user?: EvaluatorProfile | null,
+  template?: Partial<AppState>,
+): AppState {
+  const userId = user?.id || 'default';
+  const storageKey = getStateStorageKey(userId);
   try {
-    const saved = localStorage.getItem(STORAGE_KEY_STATE);
+    const saved = localStorage.getItem(storageKey);
     if (saved) {
       const parsed = JSON.parse(saved) as Partial<AppState>;
       const rawValves =
         parsed.valves && parsed.valves.length > 0
           ? parsed.valves
           : JSON.parse(JSON.stringify(DEFAULT_VALVES_DATA));
-      const valves = normalizeValvesList(rawValves, catalog);
-      const weekly = normalizeWeeklyModuleData(
+      const legacySet = new Set(LEGACY_NON_EXISTENT_MODULES);
+      const valves = normalizeValvesList(rawValves, catalog).map((v) =>
+        legacySet.has(normalizeModuleNumber(v.modulo)) ? { ...v, modulo: '1' } : v,
+      );
+      const rawWeekly = normalizeWeeklyModuleData(
         parsed.weeklyModuleData || JSON.parse(JSON.stringify(DEFAULT_WEEKLY_MODULE_DATA)),
       );
-      const weeklyTurno = normalizeWeeklyTurnoData(parsed.weeklyTurnoData || {});
+      const rawWeeklyTurno = normalizeWeeklyTurnoData(parsed.weeklyTurnoData || {});
+      const prunedInit = pruneModulesFromHistory(
+        rawWeekly,
+        rawWeeklyTurno,
+        parsed.weeklyPlantHistory || {},
+        LEGACY_NON_EXISTENT_MODULES,
+      );
+      const weekly = prunedInit.weeklyModuleData;
+      const weeklyTurno = prunedInit.weeklyTurnoData;
       const weeklyDates = normalizeWeeklyDates(
         parsed.weeklyDates || { ...DEFAULT_WEEKLY_DATES },
       );
@@ -187,7 +234,7 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
         growthRateBasis,
         weeklyTurno,
         catalog,
-        parsed.weeklyPlantHistory || {},
+        prunedInit.weeklyPlantHistory,
         fundoVal,
       );
 
@@ -249,9 +296,43 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
     console.error('Error al cargar localStorage fallback', e);
   }
 
-  const valves: ValveData[] = JSON.parse(JSON.stringify(DEFAULT_VALVES_DATA));
-  const weekly: WeeklyModuleData = JSON.parse(JSON.stringify(DEFAULT_WEEKLY_MODULE_DATA));
+  const isDedicatedUser = Boolean(user && user.id !== 'default');
+  const valves: ValveData[] = isDedicatedUser
+    ? [
+        {
+          id: `V-${user!.id}-01`,
+          nombre: '1',
+          modulo: '1',
+          turno: '1',
+          fundo: template?.fundo || DEFAULT_HEADER_METADATA.fundo,
+          variedad: 'Ventura',
+          evaluador: user!.name,
+          updatedAt: Date.now(),
+          plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
+        },
+      ]
+    : JSON.parse(JSON.stringify(DEFAULT_VALVES_DATA));
+
+  const baseWeekly: WeeklyModuleData = template?.weeklyModuleData
+    ? JSON.parse(JSON.stringify(template.weeklyModuleData))
+    : JSON.parse(JSON.stringify(DEFAULT_WEEKLY_MODULE_DATA));
+  const baseWeeklyTurno: WeeklyTurnoData = template?.weeklyTurnoData
+    ? JSON.parse(JSON.stringify(template.weeklyTurnoData))
+    : {};
+  const basePlantHistory: WeeklyPlantHistory = template?.weeklyPlantHistory
+    ? JSON.parse(JSON.stringify(template.weeklyPlantHistory))
+    : {};
+  const baseWeeklyDates = template?.weeklyDates
+    ? { ...template.weeklyDates }
+    : { ...DEFAULT_WEEKLY_DATES };
+  const baseActiveWeek = normalizeWeekKey(template?.activeWeek || '47');
+  const baseFechaEvaluacion = template?.fechaEvaluacion || DEFAULT_HEADER_METADATA.fechaEvaluacion;
+  const baseFechaAnterior = template?.fechaAnterior || DEFAULT_HEADER_METADATA.fechaAnterior;
+  const baseGrowthBasis: GrowthRateBasis =
+    template?.growthRateBasis || DEFAULT_HEADER_METADATA.growthRateBasis;
+  const baseFundo = template?.fundo || DEFAULT_HEADER_METADATA.fundo;
   const kpis: KpiCard[] = JSON.parse(JSON.stringify(DEFAULT_KPIS));
+
   const {
     updatedWeeklyData,
     updatedWeeklyTurnoData,
@@ -259,31 +340,55 @@ function buildInitialAppState(catalog: MasterCatalogItem[]): AppState {
     updatedKpis,
   } = calculateMetricsAndWeeklyUpdate(
     valves,
-    weekly,
-    '47',
+    baseWeekly,
+    baseActiveWeek,
     kpis,
-    DEFAULT_HEADER_METADATA.fechaEvaluacion,
-    DEFAULT_HEADER_METADATA.fechaAnterior,
-    DEFAULT_HEADER_METADATA.growthRateBasis,
-    {},
+    baseFechaEvaluacion,
+    baseFechaAnterior,
+    baseGrowthBasis,
+    baseWeeklyTurno,
     catalog,
-    {},
-    DEFAULT_HEADER_METADATA.fundo,
+    basePlantHistory,
+    baseFundo,
   );
 
   return {
     ...DEFAULT_HEADER_METADATA,
-    weeklyDates: { ...DEFAULT_WEEKLY_DATES },
-    notes: DEFAULT_NOTES,
+    companyTitle: template?.companyTitle || DEFAULT_HEADER_METADATA.companyTitle,
+    reportTitle: template?.reportTitle || DEFAULT_HEADER_METADATA.reportTitle,
+    fundo: baseFundo,
+    modulo: valves[0]?.modulo || '1',
+    turno: valves[0]?.turno || '1',
+    valvula: valves[0]?.nombre || '1',
+    variedad: valves[0]?.variedad || DEFAULT_HEADER_METADATA.variedad,
+    semana: baseActiveWeek,
+    fechaEvaluacion: baseFechaEvaluacion,
+    fechaAnterior: baseFechaAnterior,
+    growthRateBasis: baseGrowthBasis,
+    evaluador: user?.name || DEFAULT_HEADER_METADATA.evaluador,
+    weeklyDates: baseWeeklyDates,
+    notes: template?.notes ?? DEFAULT_NOTES,
     valves,
     weeklyModuleData: updatedWeeklyData,
     weeklyTurnoData: updatedWeeklyTurnoData,
     weeklyPlantHistory: updatedWeeklyPlantHistory,
-    activeWeek: '47',
+    activeWeek: baseActiveWeek,
     kpis: updatedKpis,
-    columns: JSON.parse(JSON.stringify(DEFAULT_COLUMNS)),
-    checklist: JSON.parse(JSON.stringify(DEFAULT_CHECKLIST)),
-    customSections: [],
+    columns: template?.columns
+      ? ensureRequiredColumns(JSON.parse(JSON.stringify(template.columns)))
+      : JSON.parse(JSON.stringify(DEFAULT_COLUMNS)),
+    titleTable: template?.titleTable || DEFAULT_HEADER_METADATA.titleTable,
+    titleCharts: template?.titleCharts || DEFAULT_HEADER_METADATA.titleCharts,
+    titleGrowthSummary:
+      template?.titleGrowthSummary || DEFAULT_HEADER_METADATA.titleGrowthSummary,
+    titleKpis: template?.titleKpis || DEFAULT_HEADER_METADATA.titleKpis,
+    titleAgronomia: template?.titleAgronomia || DEFAULT_HEADER_METADATA.titleAgronomia,
+    checklist: template?.checklist
+      ? JSON.parse(JSON.stringify(template.checklist))
+      : JSON.parse(JSON.stringify(DEFAULT_CHECKLIST)),
+    customSections: template?.customSections
+      ? JSON.parse(JSON.stringify(template.customSections))
+      : [],
   };
 }
 
@@ -291,7 +396,17 @@ export default function App() {
   const [masterCatalog, setMasterCatalog] = useState<MasterCatalogItem[]>(() =>
     loadInitialMasterCatalog(),
   );
-  const [appState, setAppState] = useState<AppState>(() => buildInitialAppState(masterCatalog));
+  const [activeUser, setActiveUser] = useState<EvaluatorProfile | null>(() =>
+    loadInitialActiveUser(),
+  );
+  const [registeredUsers, setRegisteredUsers] = useState<EvaluatorProfile[]>([
+    DEFAULT_USER_PROFILE,
+  ]);
+  const [isLoadingUsers, setIsLoadingUsers] = useState<boolean>(true);
+  const [modalUserOpen, setModalUserOpen] = useState<boolean>(() => !loadInitialActiveUser());
+  const [appState, setAppState] = useState<AppState>(() =>
+    buildInitialAppState(masterCatalog, loadInitialActiveUser()),
+  );
 
   const [currentValveIndex, setCurrentValveIndex] = useState<number>(0);
   const [selectedModuleFilter, setSelectedModuleFilter] = useState<string>('ALL');
@@ -319,6 +434,9 @@ export default function App() {
   const lastLocalEditAtRef = useRef<number>(0);
   const dirtyValveIdsRef = useRef<Set<string>>(new Set());
   const fullValveSyncPendingRef = useRef<boolean>(false);
+  const prunedLegacyRemoteRef = useRef<boolean>(false);
+  const activeUserRef = useRef<EvaluatorProfile | null>(activeUser);
+  activeUserRef.current = activeUser;
   const latestStateRef = useRef<AppState>(appState);
   latestStateRef.current = appState;
   const masterCatalogRef = useRef<MasterCatalogItem[]>(masterCatalog);
@@ -394,11 +512,12 @@ export default function App() {
   );
 
   const persistState = useCallback((nextState: AppState) => {
+    const userId = activeUserRef.current?.id || 'default';
     lastLocalEditAtRef.current = Date.now();
     pendingLocalSaveRef.current = true;
 
     try {
-      localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(nextState));
+      localStorage.setItem(getStateStorageKey(userId), JSON.stringify(nextState));
     } catch {
       // Ignore storage quota errors
     }
@@ -411,7 +530,7 @@ export default function App() {
       fullValveSyncPendingRef.current = false;
       dirtyValveIdsRef.current.clear();
 
-      const res = await saveStateToFirestore(nextState, dirtyIds);
+      const res = await saveStateToFirestore(nextState, dirtyIds, userId);
       pendingLocalSaveRef.current = false;
       if (res.ok) {
         setFirestoreOnline(true);
@@ -425,11 +544,12 @@ export default function App() {
 
   const persistStateImmediately = useCallback(
     async (nextState: AppState, forceFull = false) => {
+      const userId = activeUserRef.current?.id || 'default';
       lastLocalEditAtRef.current = Date.now();
       pendingLocalSaveRef.current = true;
 
       try {
-        localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(nextState));
+        localStorage.setItem(getStateStorageKey(userId), JSON.stringify(nextState));
       } catch {
         // Ignore storage quota errors
       }
@@ -444,7 +564,7 @@ export default function App() {
       fullValveSyncPendingRef.current = false;
       dirtyValveIdsRef.current.clear();
 
-      const res = await saveStateToFirestore(nextState, dirtyIds);
+      const res = await saveStateToFirestore(nextState, dirtyIds, userId);
       pendingLocalSaveRef.current = false;
       if (res.ok) {
         setFirestoreOnline(true);
@@ -476,10 +596,15 @@ export default function App() {
         protectedIds,
       );
 
-      const weekly = remote.weeklyModuleData
+      const legacyModSet = new Set(LEGACY_NON_EXISTENT_MODULES);
+      const cleanedValves = valves.map((v) =>
+        legacyModSet.has(normalizeModuleNumber(v.modulo)) ? { ...v, modulo: '1' } : v,
+      );
+
+      const rawWeekly = remote.weeklyModuleData
         ? normalizeWeeklyModuleData(remote.weeklyModuleData)
         : prev.weeklyModuleData;
-      const weeklyTurno = remote.weeklyTurnoData
+      const rawWeeklyTurno = remote.weeklyTurnoData
         ? { ...(prev.weeklyTurnoData || {}), ...normalizeWeeklyTurnoData(remote.weeklyTurnoData) }
         : prev.weeklyTurnoData || {};
       const weeklyDates = recentlyEdited
@@ -509,30 +634,37 @@ export default function App() {
         remote.weeklyPlantHistory,
       );
 
+      const prunedMerged = pruneModulesFromHistory(
+        rawWeekly,
+        rawWeeklyTurno,
+        mergedPlantHistory,
+        LEGACY_NON_EXISTENT_MODULES,
+      );
+
       const {
         updatedWeeklyData,
         updatedWeeklyTurnoData,
         updatedWeeklyPlantHistory,
         updatedKpis,
       } = calculateMetricsAndWeeklyUpdate(
-        valves,
-        weekly,
+        cleanedValves,
+        prunedMerged.weeklyModuleData,
         activeWeek,
         kpis,
         fechaEvaluacion,
         fechaAnterior,
         growthRateBasis,
-        weeklyTurno,
+        prunedMerged.weeklyTurnoData,
         masterCatalogRef.current,
-        mergedPlantHistory,
+        prunedMerged.weeklyPlantHistory,
         mergedFundo,
       );
 
       const safeIdx =
-        currentValveIndexRef.current >= 0 && currentValveIndexRef.current < valves.length
+        currentValveIndexRef.current >= 0 && currentValveIndexRef.current < cleanedValves.length
           ? currentValveIndexRef.current
           : 0;
-      const activeValve = valves[safeIdx] || valves[0];
+      const activeValve = cleanedValves[safeIdx] || cleanedValves[0];
       if (
         activeValve &&
         remote.variedad &&
@@ -564,7 +696,7 @@ export default function App() {
         weeklyDates,
         evaluador: remote.evaluador || prev.evaluador,
         notes: remote.notes !== undefined ? remote.notes : prev.notes,
-        valves,
+        valves: cleanedValves,
         deletedValveIds,
         weeklyModuleData: updatedWeeklyData,
         weeklyTurnoData: updatedWeeklyTurnoData,
@@ -591,12 +723,31 @@ export default function App() {
   const applyRemoteState = useCallback(
     (remote: Partial<AppState>, force = false) => {
       if (!remote) return;
+      const userId = activeUserRef.current?.id || 'default';
+      const remoteCheck = pruneModulesFromHistory(
+        normalizeWeeklyModuleData(remote.weeklyModuleData || {}),
+        normalizeWeeklyTurnoData(remote.weeklyTurnoData || {}),
+        remote.weeklyPlantHistory || {},
+        LEGACY_NON_EXISTENT_MODULES,
+      );
+      const legacyModSet = new Set(LEGACY_NON_EXISTENT_MODULES);
+      const remoteHasLegacyValves =
+        (remote.valves || []).some((v) => v && legacyModSet.has(normalizeModuleNumber(v.modulo))) ||
+        Object.values(remote.valvesById || {}).some(
+          (v) => v && legacyModSet.has(normalizeModuleNumber(v.modulo)),
+        );
       setAppState((prev) => {
         const merged = buildMergedState(prev, remote, force);
         try {
-          localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(merged));
+          localStorage.setItem(getStateStorageKey(userId), JSON.stringify(merged));
         } catch {
           // ignore
+        }
+        if ((remoteCheck.changed || remoteHasLegacyValves) && !prunedLegacyRemoteRef.current) {
+          prunedLegacyRemoteRef.current = true;
+          setTimeout(() => {
+            void saveStateToFirestore(merged, undefined, userId);
+          }, 300);
         }
         return merged;
       });
@@ -604,24 +755,34 @@ export default function App() {
     [buildMergedState],
   );
 
-  // Initialize Firestore & realtime listener on mount + load historical weeks + flush on leave
+  // Initialize Firestore, load evaluator registry, subscribe to active user's doc, and flush on leave
   useEffect(() => {
     const init = initFirestoreClient();
     setFirestoreOnline(init.online);
     setFirestoreStatusText(init.statusText);
 
-    const unsubscribe = subscribeToEvaluationDoc(
-      (data) => {
-        applyRemoteState(data);
-      },
-      () => {
-        saveStateToFirestore(latestStateRef.current);
-      },
-      (online, text) => {
-        setFirestoreOnline(online);
-        setFirestoreStatusText(text);
-      },
-    );
+    setIsLoadingUsers(true);
+    void fetchRegisteredEvaluators().then((list) => {
+      setRegisteredUsers(list);
+      setIsLoadingUsers(false);
+    });
+
+    const userId = activeUser?.id;
+    const unsubscribe = userId
+      ? subscribeToEvaluationDoc(
+          (data) => {
+            applyRemoteState(data);
+          },
+          () => {
+            void saveStateToFirestore(latestStateRef.current, undefined, userId);
+          },
+          (online, text) => {
+            setFirestoreOnline(online);
+            setFirestoreStatusText(text);
+          },
+          userId,
+        )
+      : null;
 
     if (init.db) {
       void loadHistoricalWeeksFromFirestore(
@@ -662,7 +823,10 @@ export default function App() {
     }
 
     const flushOnLeave = () => {
-      if (saveTimeoutRef.current || dirtyValveIdsRef.current.size > 0 || fullValveSyncPendingRef.current) {
+      if (
+        activeUserRef.current &&
+        (saveTimeoutRef.current || dirtyValveIdsRef.current.size > 0 || fullValveSyncPendingRef.current)
+      ) {
         void persistStateImmediately(latestStateRef.current);
       }
     };
@@ -682,7 +846,7 @@ export default function App() {
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     };
-  }, [applyRemoteState, persistStateImmediately]);
+  }, [activeUser?.id, applyRemoteState, persistStateImmediately]);
 
   const updateStateAndPersist = useCallback(
     (updater: (prev: AppState) => AppState, recalculate = false) => {
@@ -763,8 +927,9 @@ export default function App() {
           (quaternary || '').replace(/\D+/g, '').trim() ||
           (match?.turno ? normalizeTurnoNumber(match.turno) : '1');
 
+        const userTag = activeUserRef.current?.id || 'def';
         const newValve: ValveData = {
-          id: `V-${formattedNum}-${Date.now()}`,
+          id: `V-${userTag}-${formattedNum}-${Date.now()}`,
           nombre: valveName,
           modulo: modName,
           turno,
@@ -821,11 +986,30 @@ export default function App() {
     if (targetValve) dirtyValveIdsRef.current.add(targetValve.id);
     const now = Date.now();
     updateStateAndPersist((prev) => {
+      const oldMod = prev.valves[vIdx]?.modulo;
       const valves = prev.valves.map((v, idx) =>
         idx === vIdx ? { ...v, [field]: value, updatedAt: now } : v,
       );
+      let nextWeeklyModuleData = prev.weeklyModuleData;
+      let nextWeeklyTurnoData = prev.weeklyTurnoData || {};
+      if (field === 'modulo' && oldMod && oldMod !== value) {
+        const cleaned = cleanupOrphanedModuleInActiveWeek(
+          nextWeeklyModuleData,
+          nextWeeklyTurnoData,
+          prev.activeWeek,
+          oldMod,
+          valves,
+        );
+        nextWeeklyModuleData = cleaned.weeklyModuleData;
+        nextWeeklyTurnoData = cleaned.weeklyTurnoData;
+      }
       if (vIdx !== currentValveIndex) {
-        return { ...prev, valves };
+        return {
+          ...prev,
+          valves,
+          weeklyModuleData: nextWeeklyModuleData,
+          weeklyTurnoData: nextWeeklyTurnoData,
+        };
       }
       const headerPatch: Partial<AppState> = {};
       if (field === 'modulo') headerPatch.modulo = value;
@@ -836,6 +1020,8 @@ export default function App() {
         ...prev,
         ...headerPatch,
         valves,
+        weeklyModuleData: nextWeeklyModuleData,
+        weeklyTurnoData: nextWeeklyTurnoData,
       };
     }, true);
   };
@@ -870,15 +1056,31 @@ export default function App() {
       if (!syncsValve) {
         return { ...prev, [field]: value };
       }
+      const oldMod = prev.valves[currentValveIndex]?.modulo;
       const valveField: 'modulo' | 'turno' | 'nombre' | 'variedad' | 'evaluador' | 'fundo' =
         field === 'valvula' ? 'nombre' : field;
       const valves = prev.valves.map((v, idx) =>
         idx === currentValveIndex ? { ...v, [valveField]: value, updatedAt: now } : v,
       );
+      let nextWeeklyModuleData = prev.weeklyModuleData;
+      let nextWeeklyTurnoData = prev.weeklyTurnoData || {};
+      if (field === 'modulo' && oldMod && oldMod !== value) {
+        const cleaned = cleanupOrphanedModuleInActiveWeek(
+          nextWeeklyModuleData,
+          nextWeeklyTurnoData,
+          prev.activeWeek,
+          oldMod,
+          valves,
+        );
+        nextWeeklyModuleData = cleaned.weeklyModuleData;
+        nextWeeklyTurnoData = cleaned.weeklyTurnoData;
+      }
       return {
         ...prev,
         [field]: value,
         valves,
+        weeklyModuleData: nextWeeklyModuleData,
+        weeklyTurnoData: nextWeeklyTurnoData,
       };
     }, field === 'modulo' || field === 'turno' || field === 'valvula' || field === 'variedad');
   };
@@ -918,6 +1120,57 @@ export default function App() {
           };
         }, true);
         setCurrentValveIndex(nextIdx);
+      },
+    });
+  };
+
+  const handleRemoveHistoryModule = (moduloToRemove: string) => {
+    const normMod = normalizeModuleNumber(moduloToRemove);
+    setDialogRequest({
+      mode: 'confirm',
+      title: `Eliminar Módulo ${normMod} del Historial`,
+      message: `¿Deseas eliminar el Módulo ${normMod} de los gráficos e historial semanal? (Si alguna válvula activa aún tiene este módulo, se cambiará a Módulo 1).`,
+      onConfirm: async () => {
+        const prev = latestStateRef.current;
+        const pruned = pruneModulesFromHistory(
+          prev.weeklyModuleData,
+          prev.weeklyTurnoData || {},
+          prev.weeklyPlantHistory || {},
+          [normMod],
+        );
+        const nextValves = prev.valves.map((v) =>
+          normalizeModuleNumber(v.modulo) === normMod ? { ...v, modulo: '1', updatedAt: Date.now() } : v,
+        );
+        const {
+          updatedWeeklyData,
+          updatedWeeklyTurnoData,
+          updatedWeeklyPlantHistory,
+          updatedKpis,
+        } = calculateMetricsAndWeeklyUpdate(
+          nextValves,
+          pruned.weeklyModuleData,
+          prev.activeWeek,
+          prev.kpis,
+          prev.fechaEvaluacion,
+          prev.fechaAnterior,
+          prev.growthRateBasis,
+          pruned.weeklyTurnoData,
+          masterCatalogRef.current,
+          pruned.weeklyPlantHistory,
+          prev.fundo,
+        );
+        const nextState: AppState = {
+          ...prev,
+          modulo: normalizeModuleNumber(prev.modulo) === normMod ? '1' : prev.modulo,
+          valves: nextValves,
+          weeklyModuleData: updatedWeeklyData,
+          weeklyTurnoData: updatedWeeklyTurnoData,
+          weeklyPlantHistory: updatedWeeklyPlantHistory,
+          kpis: updatedKpis,
+        };
+        setAppState(nextState);
+        await persistStateImmediately(nextState, true);
+        notify(`Módulo ${normMod} eliminado del historial y gráficos.`);
       },
     });
   };
@@ -977,12 +1230,15 @@ export default function App() {
     try {
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
+      const userTag = activeUserRef.current?.id || 'def';
       const updatedExistingValves = prev.valves.map((v, idx) =>
         idx === safeIdx
           ? {
               ...v,
-              evaluador: prev.evaluador || v.evaluador,
+              evaluador: prev.evaluador || activeUserRef.current?.name || v.evaluador,
               fundo: prev.fundo || v.fundo,
+              fechaEvaluacion: prev.fechaEvaluacion,
+              fechaAnterior: prev.fechaAnterior,
               submittedAt: nowIso,
               updatedAt: nowMs,
             }
@@ -1007,13 +1263,13 @@ export default function App() {
       const nextVariedad = catalogMatch?.variedad || currValve.variedad || 'Ventura';
 
       const newValve: ValveData = {
-        id: `V-${nextValveNum}-${nowMs}-${Math.floor(Math.random() * 1000)}`,
+        id: `V-${userTag}-${nextValveNum}-${nowMs}-${Math.floor(Math.random() * 1000)}`,
         nombre: nextValveNum,
         modulo: nextMod,
         turno: nextTurno,
         fundo: currValve.fundo || prev.fundo || 'Fundo Don Luis',
         variedad: nextVariedad,
-        evaluador: prev.evaluador,
+        evaluador: prev.evaluador || activeUserRef.current?.name || '',
         updatedAt: nowMs,
         plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
       };
@@ -1058,7 +1314,7 @@ export default function App() {
 
       setAppState(nextState);
       setCurrentValveIndex(nextIdx);
-      const res = await persistStateImmediately(nextState);
+      const res = await persistStateImmediately(nextState, true);
 
       if (res.ok || res.statusText === 'Modo Local') {
         const msg = `✓ Datos enviados: Válvula ${currValve.nombre} guardada (${res.statusText}). Ahora estás llenando la nueva Válvula ${nextValveNum} (espacios vacíos).`;
@@ -1167,6 +1423,7 @@ export default function App() {
     const now = Date.now();
     updateStateAndPersist((prev) => {
       const cleanDigits = value.replace(/\D+/g, '');
+      const oldMod = prev.valves[vIdx]?.modulo;
       const valves = prev.valves.map((v, vi) => {
         if (vi !== vIdx) return v;
         const baseStamp = {
@@ -1174,7 +1431,7 @@ export default function App() {
           fundo: prev.fundo || v.fundo,
           updatedAt: now,
         };
-        if (colId === 'modulo') return { ...v, ...baseStamp, modulo: cleanDigits };
+        if (colId === 'modulo') return { ...v, ...baseStamp, modulo: cleanDigits || '1' };
         if (colId === 'turno') return { ...v, ...baseStamp, turno: cleanDigits };
         if (colId === 'variedad') return { ...v, ...baseStamp, variedad: value };
         if (colId === 'valvula') return { ...v, ...baseStamp, nombre: cleanDigits };
@@ -1230,15 +1487,41 @@ export default function App() {
         return { ...v, ...baseStamp, plantas };
       });
 
+      let nextWeeklyModuleData = prev.weeklyModuleData;
+      let nextWeeklyTurnoData = prev.weeklyTurnoData || {};
+      if (colId === 'modulo' && oldMod && oldMod !== (cleanDigits || '1')) {
+        const cleaned = cleanupOrphanedModuleInActiveWeek(
+          nextWeeklyModuleData,
+          nextWeeklyTurnoData,
+          prev.activeWeek,
+          oldMod,
+          valves,
+        );
+        nextWeeklyModuleData = cleaned.weeklyModuleData;
+        nextWeeklyTurnoData = cleaned.weeklyTurnoData;
+      }
+
       if (
         vIdx === currentValveIndex &&
         (colId === 'modulo' || colId === 'turno' || colId === 'variedad' || colId === 'valvula')
       ) {
-        const headerVal = colId === 'variedad' ? value : cleanDigits;
-        return { ...prev, [colId]: headerVal, valves };
+        const headerVal =
+          colId === 'variedad' ? value : colId === 'modulo' ? cleanDigits || '1' : cleanDigits;
+        return {
+          ...prev,
+          [colId]: headerVal,
+          valves,
+          weeklyModuleData: nextWeeklyModuleData,
+          weeklyTurnoData: nextWeeklyTurnoData,
+        };
       }
 
-      return { ...prev, valves };
+      return {
+        ...prev,
+        valves,
+        weeklyModuleData: nextWeeklyModuleData,
+        weeklyTurnoData: nextWeeklyTurnoData,
+      };
     }, true);
   };
 
@@ -1272,8 +1555,9 @@ export default function App() {
         });
 
         const nowMs = Date.now();
+        const userTag = activeUserRef.current?.id || 'def';
         const freshValve: ValveData = {
-          id: `V-01-${nowMs}`,
+          id: `V-${userTag}-01-${nowMs}`,
           nombre: '01',
           modulo: '1',
           turno: '1',
@@ -1544,14 +1828,68 @@ export default function App() {
     }
   };
 
+  const handleSwitchUser = async (user: EvaluatorProfile) => {
+    if (
+      activeUserRef.current &&
+      (saveTimeoutRef.current || dirtyValveIdsRef.current.size > 0 || fullValveSyncPendingRef.current)
+    ) {
+      await persistStateImmediately(latestStateRef.current, true);
+    }
+
+    try {
+      localStorage.setItem(STORAGE_KEY_ACTIVE_USER, JSON.stringify(user));
+    } catch {
+      // ignore
+    }
+
+    dirtyValveIdsRef.current.clear();
+    fullValveSyncPendingRef.current = false;
+    prunedLegacyRemoteRef.current = false;
+    pendingLocalSaveRef.current = false;
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+
+    const nextState = buildInitialAppState(masterCatalogRef.current, user, latestStateRef.current);
+    setActiveUser(user);
+    setAppState(nextState);
+    setCurrentValveIndex(0);
+    setSelectedModuleFilter('ALL');
+    setLastSubmissionNotice(null);
+    setModalUserOpen(false);
+    notify(`Cambiado al usuario independiente: ${user.name}`);
+  };
+
+  const handleCreateAndSelectUser = async (name: string) => {
+    const profile = await registerEvaluatorProfile(name);
+    setRegisteredUsers((prev) => {
+      const map = new Map<string, EvaluatorProfile>();
+      prev.forEach((u) => map.set(u.id, u));
+      map.set(profile.id, profile);
+      return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    });
+    await handleSwitchUser(profile);
+  };
+
+  const handleOpenUserModal = () => {
+    setModalUserOpen(true);
+    setIsLoadingUsers(true);
+    void fetchRegisteredEvaluators().then((list) => {
+      setRegisteredUsers(list);
+      setIsLoadingUsers(false);
+    });
+  };
+
   const handleForceSyncToFirestore = async () => {
     if (!hasConfiguredFirebaseKey()) {
       notify('Falta la API Key de Firebase para conectar con do-proyecto-fenologia.');
       return;
     }
+    const userId = activeUserRef.current?.id || 'default';
     setFirestoreOnline(false);
     setFirestoreStatusText('Sincronizando...');
-    const res = await saveStateToFirestore(appState);
+    const res = await saveStateToFirestore(appState, undefined, userId);
     setFirestoreOnline(res.ok);
     setFirestoreStatusText(res.statusText);
     if (res.ok) {
@@ -1562,14 +1900,15 @@ export default function App() {
   };
 
   const handleForceReloadFromFirestore = async () => {
-    const res = await reloadStateFromFirestore();
+    const userId = activeUserRef.current?.id || 'default';
+    const res = await reloadStateFromFirestore(userId);
     if (res.error) {
       notify('Error al obtener datos de Firestore: ' + res.error);
     } else if (res.exists && res.data) {
       applyRemoteState(res.data, true);
       notify('¡Datos actualizados exitosamente desde Cloud Firestore!');
     } else {
-      notify('No se encontró ningún registro en Firestore para este proyecto.');
+      notify('No se encontró ningún registro en Firestore para este usuario.');
     }
   };
 
@@ -1585,14 +1924,15 @@ export default function App() {
   };
 
   const handleResetDefaults = () => {
+    const userId = activeUserRef.current?.id || 'default';
     setDialogRequest({
       mode: 'confirm',
       title: 'Restablecer Valores Iniciales',
       message:
-        '¿Deseas restablecer todos los títulos, módulos y parámetros a los valores iniciales de ejemplo?',
+        '¿Deseas restablecer todos los títulos, módulos y parámetros de este usuario a los valores iniciales?',
       onConfirm: async () => {
-        localStorage.removeItem(STORAGE_KEY_STATE);
-        await deleteEvaluationDocFromFirestore();
+        localStorage.removeItem(getStateStorageKey(userId));
+        await deleteEvaluationDocFromFirestore(userId);
         window.location.reload();
       },
     });
@@ -1600,6 +1940,7 @@ export default function App() {
 
   const handleExportExcel = async () => {
     try {
+      const userId = activeUserRef.current?.id || 'default';
       let stateForExport = latestStateRef.current;
 
       if (
@@ -1607,13 +1948,13 @@ export default function App() {
         dirtyValveIdsRef.current.size > 0 ||
         fullValveSyncPendingRef.current
       ) {
-        await persistStateImmediately(stateForExport);
+        await persistStateImmediately(stateForExport, true);
       }
 
       if (hasConfiguredFirebaseKey()) {
         try {
           const remoteRes = await Promise.race([
-            reloadStateFromFirestore(),
+            reloadStateFromFirestore(userId),
             new Promise<{ exists: false }>((resolve) =>
               setTimeout(() => resolve({ exists: false }), 2500),
             ),
@@ -1622,7 +1963,7 @@ export default function App() {
             stateForExport = buildMergedState(stateForExport, remoteRes.data, false);
             setAppState(stateForExport);
             try {
-              localStorage.setItem(STORAGE_KEY_STATE, JSON.stringify(stateForExport));
+              localStorage.setItem(getStateStorageKey(userId), JSON.stringify(stateForExport));
             } catch {
               // ignore
             }
@@ -1646,6 +1987,9 @@ export default function App() {
         stateForExport.evaluador,
         stateForExport.fundo,
         stateForExport.weeklyPlantHistory || {},
+        activeUserRef.current && activeUserRef.current.id !== 'default'
+          ? activeUserRef.current.name
+          : '',
       );
       if (exportedRows === 0) {
         notify('Aún no hay válvulas o plantas con datos ingresados para exportar al Excel.');
@@ -1655,6 +1999,140 @@ export default function App() {
     } catch (err) {
       console.error('Error al exportar a Excel:', err);
       notify('Ocurrió un inconveniente al generar el archivo Excel.');
+    }
+  };
+
+  const handleExportConsolidatedExcel = async () => {
+    try {
+      const currentLive = latestStateRef.current;
+      const currentUserId = activeUserRef.current?.id || 'default';
+      if (
+        saveTimeoutRef.current ||
+        dirtyValveIdsRef.current.size > 0 ||
+        fullValveSyncPendingRef.current
+      ) {
+        await persistStateImmediately(currentLive, true);
+      }
+
+      notify('Reuniendo datos de todas las evaluadoras desde la nube...');
+      const remoteWorkspaces = await fetchAllEvaluatorsWorkspaces();
+      const workspaceMap = new Map<string, { user: EvaluatorProfile; state: Partial<AppState> }>();
+      remoteWorkspaces.forEach((ws) => workspaceMap.set(ws.user.id, ws));
+      if (activeUserRef.current) {
+        workspaceMap.set(currentUserId, { user: activeUserRef.current, state: currentLive });
+      }
+
+      const allValvesMap = new Map<string, ValveData>();
+      let mergedWeekly: WeeklyModuleData = {};
+      let mergedWeeklyTurno: WeeklyTurnoData = {};
+      let mergedWeeklyDates: Record<string, string> = { ...currentLive.weeklyDates };
+      let mergedPlantHistory: WeeklyPlantHistory = { ...(currentLive.weeklyPlantHistory || {}) };
+
+      workspaceMap.forEach(({ user, state }) => {
+        const wsFundo = state.fundo || currentLive.fundo;
+        const wsEvaluador =
+          state.evaluador || (user.id !== 'default' ? user.name : currentLive.evaluador);
+        const wsFechaEval = state.fechaEvaluacion || currentLive.fechaEvaluacion;
+        const wsFechaAnt = state.fechaAnterior || currentLive.fechaAnterior;
+
+        const rawMap = new Map<string, ValveData>();
+        (state.valves || []).forEach((v) => {
+          if (v && v.id) rawMap.set(v.id, v);
+        });
+        Object.entries(state.valvesById || {}).forEach(([id, v]) => {
+          if (!v) return;
+          const prevV = rawMap.get(id);
+          if (!prevV || (v.updatedAt || 0) >= (prevV.updatedAt || 0)) {
+            rawMap.set(id, v);
+          }
+        });
+        const wsValves = normalizeValvesList(Array.from(rawMap.values()), masterCatalog);
+        const entered = filterValvesWithInputData(wsValves);
+        entered.forEach(({ valve }) => {
+          const stampedValve: ValveData = {
+            ...valve,
+            evaluador: valve.evaluador || wsEvaluador,
+            fundo: valve.fundo || wsFundo,
+            fechaEvaluacion: valve.fechaEvaluacion || wsFechaEval,
+            fechaAnterior: valve.fechaAnterior || wsFechaAnt,
+          };
+          const uniqueKey = `${user.id}::${valve.id}`;
+          allValvesMap.set(uniqueKey, stampedValve);
+        });
+
+        if (state.weeklyDates) {
+          mergedWeeklyDates = { ...mergedWeeklyDates, ...normalizeWeeklyDates(state.weeklyDates) };
+        }
+        if (state.weeklyPlantHistory) {
+          mergedPlantHistory = mergeWeeklyPlantHistory(mergedPlantHistory, state.weeklyPlantHistory);
+        }
+        if (state.weeklyModuleData) {
+          const normMod = normalizeWeeklyModuleData(state.weeklyModuleData);
+          Object.entries(normMod).forEach(([wk, mods]) => {
+            mergedWeekly[wk] = { ...(mergedWeekly[wk] || {}), ...mods };
+          });
+        }
+        if (state.weeklyTurnoData) {
+          const normT = normalizeWeeklyTurnoData(state.weeklyTurnoData);
+          Object.entries(normT).forEach(([wk, tMap]) => {
+            mergedWeeklyTurno[wk] = { ...(mergedWeeklyTurno[wk] || {}), ...tMap };
+          });
+        }
+      });
+
+      const combinedValves = Array.from(allValvesMap.values());
+      const pruned = pruneModulesFromHistory(
+        mergedWeekly,
+        mergedWeeklyTurno,
+        mergedPlantHistory,
+        LEGACY_NON_EXISTENT_MODULES,
+      );
+      mergedWeekly = pruned.weeklyModuleData;
+      mergedWeeklyTurno = pruned.weeklyTurnoData;
+      mergedPlantHistory = pruned.weeklyPlantHistory;
+
+      const {
+        updatedWeeklyData,
+        updatedWeeklyTurnoData,
+        updatedWeeklyPlantHistory,
+      } = calculateMetricsAndWeeklyUpdate(
+        combinedValves,
+        mergedWeekly,
+        currentLive.activeWeek,
+        currentLive.kpis,
+        currentLive.fechaEvaluacion,
+        currentLive.fechaAnterior,
+        currentLive.growthRateBasis,
+        mergedWeeklyTurno,
+        masterCatalog,
+        mergedPlantHistory,
+        currentLive.fundo,
+      );
+
+      const exportedRows = exportToExcel(
+        combinedValves,
+        currentLive.columns,
+        updatedWeeklyData,
+        updatedWeeklyTurnoData,
+        mergedWeeklyDates,
+        masterCatalog,
+        currentLive.activeWeek,
+        currentLive.fechaEvaluacion,
+        currentLive.fechaAnterior,
+        currentLive.growthRateBasis,
+        '',
+        currentLive.fundo,
+        updatedWeeklyPlantHistory,
+        'CONSOLIDADO_TODAS',
+      );
+      if (exportedRows === 0) {
+        notify('Ninguna evaluadora ha subido válvulas con datos todavía.');
+      } else {
+        notify(`Excel Consolidado descargado con ${exportedRows} fila(s) de todas las evaluadoras.`);
+      }
+    } catch (err) {
+      console.error('Error al exportar Excel consolidado:', err);
+      notify('Ocurrió un inconveniente al generar el Excel consolidado.');
     }
   };
 
@@ -1687,11 +2165,14 @@ export default function App() {
 
       <TopActionBar
         isEditMode={isEditMode}
+        activeUserName={activeUser?.name || 'Elegir Usuario'}
+        onOpenUserSelector={handleOpenUserModal}
         onToggleEditMode={handleToggleEditMode}
         onAddNewValve={handleAddNewValve}
         onOpenNewMetric={() => setModalMetricOpen(true)}
         onOpenNewColumn={() => setModalColumnOpen(true)}
         onExportExcel={handleExportExcel}
+        onExportConsolidatedExcel={handleExportConsolidatedExcel}
         onPrint={() => window.print()}
         onOpenMasterCatalog={() => setModalCatalogOpen(true)}
         onOpenFirebaseConfig={() => setModalFirebaseOpen(true)}
@@ -1867,6 +2348,7 @@ export default function App() {
           onUpdateTitleCharts={(title) =>
             updateStateAndPersist((prev) => ({ ...prev, titleCharts: title }))
           }
+          onRemoveHistoryModule={handleRemoveHistoryModule}
         />
 
         <GrowthRateSummarySection
@@ -2034,6 +2516,18 @@ export default function App() {
         dialog={dialogRequest}
         onClose={() => setDialogRequest(null)}
         lookupAutoCatalog={lookupAutoCatalog}
+      />
+
+      <EvaluatorProfileModal
+        open={modalUserOpen}
+        mandatory={!activeUser}
+        activeUser={activeUser}
+        users={registeredUsers}
+        isLoadingUsers={isLoadingUsers}
+        onClose={() => setModalUserOpen(false)}
+        onSelectUser={(user) => void handleSwitchUser(user)}
+        onCreateUser={(name) => void handleCreateAndSelectUser(name)}
+        onExportConsolidatedExcel={() => void handleExportConsolidatedExcel()}
       />
 
       <footer>
