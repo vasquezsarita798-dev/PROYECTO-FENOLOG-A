@@ -4,7 +4,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   getFirestore,
   initializeFirestore,
   onSnapshot,
@@ -13,7 +15,12 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  type CollectionReference,
+  type DocumentData,
+  type DocumentReference,
+  type DocumentSnapshot,
   type Firestore,
+  type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { STORAGE_KEY_APIKEY, STORAGE_KEY_USERS_LIST } from '../data/defaults';
@@ -25,6 +32,26 @@ import type {
   WeeklyPlantHistory,
 } from '../types/phenology';
 import { extractPlantHistoryFromValves, normalizeWeekKey } from '../utils/calculations';
+
+async function getDocServerFirst(
+  docRef: DocumentReference<DocumentData>,
+): Promise<DocumentSnapshot<DocumentData>> {
+  try {
+    return await getDocFromServer(docRef);
+  } catch {
+    return await getDoc(docRef);
+  }
+}
+
+async function getDocsServerFirst(
+  colRef: CollectionReference<DocumentData>,
+): Promise<QuerySnapshot<DocumentData>> {
+  try {
+    return await getDocsFromServer(colRef);
+  } catch {
+    return await getDocs(colRef);
+  }
+}
 
 export const DEFAULT_USER_PROFILE: EvaluatorProfile = {
   id: 'default',
@@ -73,10 +100,11 @@ export async function fetchRegisteredEvaluators(): Promise<EvaluatorProfile[]> {
   const cached = loadCachedEvaluators();
   if (!firestoreDb) return cached;
   try {
-    const docRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia__usuarios');
-    const snap = await getDoc(docRef);
     const map = new Map<string, EvaluatorProfile>();
     cached.forEach((u) => map.set(u.id, u));
+
+    const docRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia__usuarios');
+    const snap = await getDocServerFirst(docRef);
     if (snap.exists()) {
       const data = snap.data() as { usuarios?: EvaluatorProfile[] };
       (data.usuarios || []).forEach((u) => {
@@ -85,6 +113,25 @@ export async function fetchRegisteredEvaluators(): Promise<EvaluatorProfile[]> {
         }
       });
     }
+
+    // Also discover any dedicated user workspace doc directly in `evaluaciones`
+    try {
+      const colSnap = await getDocsServerFirst(collection(firestoreDb, 'evaluaciones'));
+      colSnap.forEach((d) => {
+        if (!d.id.startsWith('reiter_fenologia__u_')) return;
+        const uid = d.id.replace('reiter_fenologia__', '');
+        if (!map.has(uid)) {
+          const data = d.data() as Partial<AppState>;
+          const fallbackName =
+            (data.evaluador && data.evaluador.trim()) ||
+            uid.replace(/^u_/, '').replace(/_/g, ' ');
+          map.set(uid, { id: uid, name: fallbackName });
+        }
+      });
+    } catch {
+      // Ignore collection scan failure if rules restrict listing
+    }
+
     const merged = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
     saveCachedEvaluators(merged);
     return merged;
@@ -197,9 +244,10 @@ export function subscribeToEvaluationDoc(
 ): Unsubscribe | null {
   if (!firestoreDb) return null;
 
+  let cancelled = false;
   try {
     const docRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
-    return onSnapshot(
+    const unsub = onSnapshot(
       docRef,
       (snap) => {
         if (snap.exists()) {
@@ -207,6 +255,22 @@ export function subscribeToEvaluationDoc(
             onData(snap.data() as Partial<AppState>);
           }
           onStatus(true, 'Sincronizado');
+        } else if (snap.metadata.fromCache) {
+          // Local IndexedDB cache hasn't fetched this doc yet; verify against server before initializing
+          void getDocFromServer(docRef)
+            .then((serverSnap) => {
+              if (cancelled) return;
+              if (serverSnap.exists()) {
+                onData(serverSnap.data() as Partial<AppState>);
+                onStatus(true, 'Sincronizado');
+              } else {
+                onMissing();
+              }
+            })
+            .catch(() => {
+              // Offline cache miss: do NOT overwrite potential server data
+              onStatus(false, 'Sin conexión (esperando sincronización)');
+            });
         } else {
           onMissing();
         }
@@ -220,6 +284,10 @@ export function subscribeToEvaluationDoc(
         onStatus(false, errDesc);
       },
     );
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   } catch (err) {
     console.error('Error al suscribirse a Firestore:', err);
     return null;
@@ -365,7 +433,7 @@ export async function reloadStateFromFirestore(userId = 'default'): Promise<{
   }
   try {
     const docRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
-    const snap = await getDoc(docRef);
+    const snap = await getDocServerFirst(docRef);
     if (snap.exists()) {
       return { exists: true, data: snap.data() as Partial<AppState> };
     }
@@ -384,21 +452,56 @@ export async function fetchAllEvaluatorsWorkspaces(): Promise<
   if (!firestoreDb) return [];
   try {
     const users = await fetchRegisteredEvaluators();
-    const targets: EvaluatorProfile[] = [...users, DEFAULT_USER_PROFILE];
-    const results = await Promise.all(
-      targets.map(async (u) => {
-        try {
-          const snap = await getDoc(doc(firestoreDb!, 'evaluaciones', getEvaluationDocId(u.id)));
-          if (!snap.exists()) return null;
-          return { user: u, state: snap.data() as Partial<AppState> };
-        } catch {
-          return null;
-        }
-      }),
-    );
-    return results.filter(
-      (item): item is { user: EvaluatorProfile; state: Partial<AppState> } => item !== null,
-    );
+    const userById = new Map<string, EvaluatorProfile>();
+    users.forEach((u) => userById.set(u.id, u));
+    userById.set(DEFAULT_USER_PROFILE.id, DEFAULT_USER_PROFILE);
+
+    const byDocUserId = new Map<string, { user: EvaluatorProfile; state: Partial<AppState> }>();
+
+    // Scan the entire `evaluaciones` collection server-first so no evaluator doc is ever missed
+    try {
+      const colSnap = await getDocsServerFirst(collection(firestoreDb, 'evaluaciones'));
+      colSnap.forEach((docSnap) => {
+        if (docSnap.id === 'reiter_fenologia__usuarios') return;
+        const isDefault = docSnap.id === 'reiter_fenologia';
+        const isUserDoc = docSnap.id.startsWith('reiter_fenologia__u_');
+        if (!isDefault && !isUserDoc) return;
+
+        const uid = isDefault ? 'default' : docSnap.id.replace('reiter_fenologia__', '');
+        const state = docSnap.data() as Partial<AppState>;
+        const known = userById.get(uid);
+        const profile: EvaluatorProfile = known || {
+          id: uid,
+          name:
+            (state.evaluador && state.evaluador.trim()) ||
+            uid.replace(/^u_/, '').replace(/_/g, ' '),
+        };
+        byDocUserId.set(uid, { user: profile, state });
+      });
+    } catch {
+      // Fallback to targeted doc lookups if collection listing fails
+    }
+
+    // Ensure every registered user not found via scan (e.g., offline fallback) is still checked
+    const missingTargets = Array.from(userById.values()).filter((u) => !byDocUserId.has(u.id));
+    if (missingTargets.length > 0) {
+      await Promise.all(
+        missingTargets.map(async (u) => {
+          try {
+            const snap = await getDocServerFirst(
+              doc(firestoreDb!, 'evaluaciones', getEvaluationDocId(u.id)),
+            );
+            if (snap.exists()) {
+              byDocUserId.set(u.id, { user: u, state: snap.data() as Partial<AppState> });
+            }
+          } catch {
+            // ignore missing/unreachable doc
+          }
+        }),
+      );
+    }
+
+    return Array.from(byDocUserId.values());
   } catch (err) {
     console.warn('No se pudieron consultar workspaces de evaluadoras:', err);
     return [];
@@ -412,7 +515,7 @@ export async function loadHistoricalWeeksFromFirestore(
   if (!firestoreDb) return {};
   try {
     const colRef = collection(firestoreDb, 'evaluaciones_historicas');
-    const snap = await getDocs(colRef);
+    const snap = await getDocsServerFirst(colRef);
     const history: WeeklyPlantHistory = {};
 
     snap.forEach((docSnap) => {

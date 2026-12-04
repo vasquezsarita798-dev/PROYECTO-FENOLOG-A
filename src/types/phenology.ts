@@ -43,6 +43,15 @@ export interface EvaluatorProfile {
   createdAt?: string;
 }
 
+export interface CloudWorkspaceSummary {
+  userId: string;
+  docId: string;
+  userName: string;
+  valvesWithDataCount: number;
+  plantsWithDataCount: number;
+  lastSubmittedAt?: string;
+}
+
 export interface ValveData {
   id: string;
   nombre: string;

@@ -40,6 +40,7 @@ import {
   fetchAllEvaluatorsWorkspaces,
   fetchRegisteredEvaluators,
   getActiveFirebaseApiKey,
+  getEvaluationDocId,
   hasConfiguredFirebaseKey,
   initFirestoreClient,
   loadHistoricalWeeksFromFirestore,
@@ -51,6 +52,7 @@ import {
 import type {
   AppState,
   ChecklistItem,
+  CloudWorkspaceSummary,
   CustomSection,
   EvaluatorProfile,
   FlushKey,
@@ -307,7 +309,7 @@ function buildInitialAppState(
           fundo: template?.fundo || DEFAULT_HEADER_METADATA.fundo,
           variedad: 'Ventura',
           evaluador: user!.name,
-          updatedAt: Date.now(),
+          updatedAt: 0,
           plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
         },
       ]
@@ -423,6 +425,8 @@ export default function App() {
   const [modalColumnOpen, setModalColumnOpen] = useState(false);
   const [modalFirebaseOpen, setModalFirebaseOpen] = useState(false);
   const [modalCatalogOpen, setModalCatalogOpen] = useState(false);
+  const [workspaceSummaries, setWorkspaceSummaries] = useState<CloudWorkspaceSummary[]>([]);
+  const [isLoadingSummaries, setIsLoadingSummaries] = useState(false);
   const [dialogRequest, setDialogRequest] = useState<DialogRequest | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isSubmittingValve, setIsSubmittingValve] = useState<boolean>(false);
@@ -755,6 +759,46 @@ export default function App() {
     [buildMergedState],
   );
 
+  const refreshCloudSummaries = useCallback(async () => {
+    setIsLoadingSummaries(true);
+    try {
+      const workspaces = await fetchAllEvaluatorsWorkspaces();
+      const summaries: CloudWorkspaceSummary[] = workspaces.map(({ user, state }) => {
+        const rawMap = new Map<string, ValveData>();
+        (state.valves || []).forEach((v) => {
+          if (v && v.id) rawMap.set(v.id, v);
+        });
+        Object.entries(state.valvesById || {}).forEach(([id, v]) => {
+          if (!v) return;
+          const prevV = rawMap.get(id);
+          if (!prevV || (v.updatedAt || 0) >= (prevV.updatedAt || 0)) {
+            rawMap.set(id, v);
+          }
+        });
+        const normalized = normalizeValvesList(Array.from(rawMap.values()), masterCatalogRef.current);
+        const withData = filterValvesWithInputData(normalized);
+        const plantsCount = withData.reduce((acc, item) => acc + item.plants.length, 0);
+        const lastSub = withData
+          .map((item) => item.valve.submittedAt || '')
+          .filter(Boolean)
+          .sort()
+          .pop();
+        return {
+          userId: user.id,
+          docId: getEvaluationDocId(user.id),
+          userName: user.name,
+          valvesWithDataCount: withData.length,
+          plantsWithDataCount: plantsCount,
+          lastSubmittedAt: lastSub,
+        };
+      });
+      summaries.sort((a, b) => a.userName.localeCompare(b.userName));
+      setWorkspaceSummaries(summaries);
+    } finally {
+      setIsLoadingSummaries(false);
+    }
+  }, []);
+
   // Initialize Firestore, load evaluator registry, subscribe to active user's doc, and flush on leave
   useEffect(() => {
     const init = initFirestoreClient();
@@ -766,6 +810,9 @@ export default function App() {
       setRegisteredUsers(list);
       setIsLoadingUsers(false);
     });
+    if (init.db) {
+      void refreshCloudSummaries();
+    }
 
     const userId = activeUser?.id;
     const unsubscribe = userId
@@ -846,7 +893,7 @@ export default function App() {
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     };
-  }, [activeUser?.id, applyRemoteState, persistStateImmediately]);
+  }, [activeUser?.id, applyRemoteState, persistStateImmediately, refreshCloudSummaries]);
 
   const updateStateAndPersist = useCallback(
     (updater: (prev: AppState) => AppState, recalculate = false) => {
@@ -1859,6 +1906,13 @@ export default function App() {
     setLastSubmissionNotice(null);
     setModalUserOpen(false);
     notify(`Cambiado al usuario independiente: ${user.name}`);
+
+    // Immediately pull live server data for this user so another device's submissions appear right away
+    void reloadStateFromFirestore(user.id).then((res) => {
+      if (res.exists && res.data && activeUserRef.current?.id === user.id) {
+        applyRemoteState(res.data, true);
+      }
+    });
   };
 
   const handleCreateAndSelectUser = async (name: string) => {
@@ -1879,6 +1933,12 @@ export default function App() {
       setRegisteredUsers(list);
       setIsLoadingUsers(false);
     });
+    void refreshCloudSummaries();
+  };
+
+  const handleOpenFirebaseModal = () => {
+    setModalFirebaseOpen(true);
+    void refreshCloudSummaries();
   };
 
   const handleForceSyncToFirestore = async () => {
@@ -2175,7 +2235,7 @@ export default function App() {
         onExportConsolidatedExcel={handleExportConsolidatedExcel}
         onPrint={() => window.print()}
         onOpenMasterCatalog={() => setModalCatalogOpen(true)}
-        onOpenFirebaseConfig={() => setModalFirebaseOpen(true)}
+        onOpenFirebaseConfig={handleOpenFirebaseModal}
         onClearAllValvesForNewDay={handleClearAllValvesForNewDay}
         onResetDefaults={handleResetDefaults}
       />
@@ -2235,7 +2295,7 @@ export default function App() {
           onUpdateGrowthRateBasis={handleUpdateGrowthRateBasis}
           onChangeActiveWeek={handleChangeActiveWeek}
           onAddNewWeek={handleAddNewWeek}
-          onOpenFirebaseConfig={() => setModalFirebaseOpen(true)}
+          onOpenFirebaseConfig={handleOpenFirebaseModal}
         />
 
         <div className="view-selector-bar">
@@ -2498,6 +2558,11 @@ export default function App() {
         firestoreOnline={firestoreOnline}
         firestoreStatusText={firestoreStatusText}
         initialApiKey={getActiveFirebaseApiKey()}
+        activeDocId={getEvaluationDocId(activeUser?.id || 'default')}
+        workspaceSummaries={workspaceSummaries}
+        isLoadingSummaries={isLoadingSummaries}
+        onRefreshSummaries={() => void refreshCloudSummaries()}
+        onExportConsolidatedExcel={() => void handleExportConsolidatedExcel()}
         onClose={() => setModalFirebaseOpen(false)}
         onForceSync={handleForceSyncToFirestore}
         onForceReload={handleForceReloadFromFirestore}
@@ -2524,6 +2589,9 @@ export default function App() {
         activeUser={activeUser}
         users={registeredUsers}
         isLoadingUsers={isLoadingUsers}
+        workspaceSummaries={workspaceSummaries}
+        isLoadingSummaries={isLoadingSummaries}
+        onRefreshSummaries={() => void refreshCloudSummaries()}
         onClose={() => setModalUserOpen(false)}
         onSelectUser={(user) => void handleSwitchUser(user)}
         onCreateUser={(name) => void handleCreateAndSelectUser(name)}

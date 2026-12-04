@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import type { EvaluatorProfile, MasterCatalogItem } from '../types/phenology';
+import type {
+  CloudWorkspaceSummary,
+  EvaluatorProfile,
+  MasterCatalogItem,
+} from '../types/phenology';
 import { parseCatalogFromExcelText } from '../utils/calculations';
 
 interface NewMetricModalProps {
@@ -174,6 +178,11 @@ interface FirebaseModalProps {
   firestoreOnline: boolean;
   firestoreStatusText: string;
   initialApiKey: string;
+  activeDocId: string;
+  workspaceSummaries: CloudWorkspaceSummary[];
+  isLoadingSummaries: boolean;
+  onRefreshSummaries: () => void;
+  onExportConsolidatedExcel: () => void;
   onClose: () => void;
   onForceSync: () => void;
   onForceReload: () => void;
@@ -185,6 +194,11 @@ export const FirebaseModal: React.FC<FirebaseModalProps> = ({
   firestoreOnline,
   firestoreStatusText,
   initialApiKey,
+  activeDocId,
+  workspaceSummaries,
+  isLoadingSummaries,
+  onRefreshSummaries,
+  onExportConsolidatedExcel,
   onClose,
   onForceSync,
   onForceReload,
@@ -202,7 +216,7 @@ export const FirebaseModal: React.FC<FirebaseModalProps> = ({
 
   return (
     <div className="modal-overlay active" id="modalFirebase">
-      <div className="modal-content" style={{ maxWidth: '540px' }}>
+      <div className="modal-content" style={{ maxWidth: '580px' }}>
         <div className="modal-header">
           <div
             className="modal-title"
@@ -234,8 +248,8 @@ export const FirebaseModal: React.FC<FirebaseModalProps> = ({
               <code style={{ color: '#ea580c', fontWeight: 700 }}>do-proyecto-fenologia</code>
             </div>
             <div style={{ marginBottom: '6px' }}>
-              <strong>Colección Principal:</strong> <code>evaluaciones</code> / Documento:{' '}
-              <code>reiter_fenologia</code>
+              <strong>Colección / Documento Activo:</strong>{' '}
+              <code>evaluaciones/{activeDocId}</code>
             </div>
             <div>
               <strong>Estado de Conexión:</strong>{' '}
@@ -249,6 +263,92 @@ export const FirebaseModal: React.FC<FirebaseModalProps> = ({
                 {firestoreStatusText}
               </span>
             </div>
+          </div>
+
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
+              borderRadius: '10px',
+              padding: '10px 12px',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                marginBottom: '8px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <strong style={{ fontSize: '0.84rem', color: '#0f172a' }}>
+                <i className="fa-solid fa-database" style={{ color: '#2563eb' }} /> Registros
+                guardados por evaluadora en la nube:
+              </strong>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                onClick={onRefreshSummaries}
+                disabled={isLoadingSummaries}
+              >
+                <i className="fa-solid fa-rotate" />{' '}
+                {isLoadingSummaries ? 'Consultando...' : 'Actualizar BD'}
+              </button>
+            </div>
+            {workspaceSummaries.length === 0 ? (
+              <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                {isLoadingSummaries
+                  ? 'Consultando documentos en Cloud Firestore...'
+                  : 'No se encontraron documentos todavía.'}
+              </div>
+            ) : (
+              <div
+                style={{
+                  maxHeight: '160px',
+                  overflowY: 'auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '5px',
+                }}
+              >
+                {workspaceSummaries.map((ws) => (
+                  <div
+                    key={ws.userId}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '6px 8px',
+                      borderRadius: '7px',
+                      background: ws.valvesWithDataCount > 0 ? '#f0fdf4' : '#f8fafc',
+                      border: `1px solid ${ws.valvesWithDataCount > 0 ? '#bbf7d0' : '#e2e8f0'}`,
+                      fontSize: '0.79rem',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 700, color: '#0f172a' }}>{ws.userName}</div>
+                      <div style={{ color: '#64748b', fontSize: '0.72rem' }}>
+                        <code>{ws.docId}</code>
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        color: ws.valvesWithDataCount > 0 ? '#166534' : '#64748b',
+                        textAlign: 'right',
+                      }}
+                    >
+                      {ws.valvesWithDataCount > 0
+                        ? `${ws.valvesWithDataCount} válv. · ${ws.plantsWithDataCount} pl.`
+                        : 'Sin datos'}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="form-group">
@@ -272,6 +372,9 @@ export const FirebaseModal: React.FC<FirebaseModalProps> = ({
             </button>
             <button className="btn btn-sm btn-secondary" onClick={onForceReload}>
               <i className="fa-solid fa-cloud-arrow-down" /> Recargar desde Firestore
+            </button>
+            <button className="btn btn-sm btn-success" onClick={onExportConsolidatedExcel}>
+              <i className="fa-solid fa-users" /> Excel Consolidado
             </button>
           </div>
         </div>
@@ -820,6 +923,9 @@ interface EvaluatorProfileModalProps {
   activeUser: EvaluatorProfile | null;
   users: EvaluatorProfile[];
   isLoadingUsers: boolean;
+  workspaceSummaries: CloudWorkspaceSummary[];
+  isLoadingSummaries: boolean;
+  onRefreshSummaries: () => void;
   onClose: () => void;
   onSelectUser: (user: EvaluatorProfile) => void;
   onCreateUser: (name: string) => void;
@@ -832,6 +938,9 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
   activeUser,
   users,
   isLoadingUsers,
+  workspaceSummaries,
+  isLoadingSummaries,
+  onRefreshSummaries,
   onClose,
   onSelectUser,
   onCreateUser,
@@ -840,6 +949,9 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
   const [newName, setNewName] = useState('');
 
   if (!open) return null;
+
+  const summaryByUserId = new Map<string, CloudWorkspaceSummary>();
+  workspaceSummaries.forEach((s) => summaryByUserId.set(s.userId, s));
 
   const handleCreate = () => {
     const trimmed = newName.trim();
@@ -850,7 +962,7 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
 
   return (
     <div className="modal-overlay active" id="modalEvaluatorProfile">
-      <div className="modal-content" style={{ maxWidth: '500px' }}>
+      <div className="modal-content" style={{ maxWidth: '540px' }}>
         <div className="modal-header">
           <div className="modal-title">
             <i className="fa-solid fa-user-shield" style={{ color: 'var(--primary)' }} /> Usuario
@@ -878,8 +990,9 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
               lineHeight: 1.45,
             }}
           >
-            Cada evaluadora trabaja en su <b>propio espacio independiente</b> para que sus datos
-            nunca se mezclen ni se borren al subir al mismo tiempo.
+            Cada evaluadora trabaja en su <b>propio espacio independiente</b> en Cloud Firestore.
+            Para ver o juntar lo que subieron todas las evaluadoras en un solo archivo, usa el
+            botón verde <b>Excel Consolidado</b>.
           </div>
 
           <div className="form-group">
@@ -908,15 +1021,35 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
           </div>
 
           <div className="form-group">
-            <label>
-              Seleccionar usuario existente {isLoadingUsers ? '(cargando...)' : ''}:
-            </label>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+                marginBottom: '6px',
+              }}
+            >
+              <label style={{ marginBottom: 0 }}>
+                Seleccionar usuario existente {isLoadingUsers ? '(cargando...)' : ''}:
+              </label>
+              <button
+                type="button"
+                className="btn btn-sm btn-secondary"
+                onClick={onRefreshSummaries}
+                disabled={isLoadingSummaries}
+                title="Consultar qué evaluadoras tienen datos guardados en la nube"
+              >
+                <i className="fa-solid fa-rotate" />{' '}
+                {isLoadingSummaries ? 'Actualizando...' : 'Ver BD en nube'}
+              </button>
+            </div>
             <div
               style={{
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '6px',
-                maxHeight: '210px',
+                maxHeight: '220px',
                 overflowY: 'auto',
               }}
             >
@@ -927,6 +1060,12 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
               ) : (
                 users.map((u) => {
                   const isActive = activeUser?.id === u.id;
+                  const summary = summaryByUserId.get(u.id);
+                  const countText = summary
+                    ? summary.valvesWithDataCount > 0
+                      ? `${summary.valvesWithDataCount} válv. (${summary.plantsWithDataCount} pl.)`
+                      : 'Sin datos'
+                    : '';
                   return (
                     <button
                       key={u.id}
@@ -942,35 +1081,52 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
                       <span>
                         <i className="fa-solid fa-user" /> {u.name}
                       </span>
-                      {isActive && (
-                        <span style={{ fontSize: '0.75rem', fontWeight: 700 }}>ACTIVO</span>
-                      )}
+                      <span
+                        style={{
+                          fontSize: '0.74rem',
+                          fontWeight: 700,
+                          opacity: isActive ? 0.95 : 0.8,
+                        }}
+                      >
+                        {countText ? `${countText}${isActive ? ' · ACTIVO' : ''}` : isActive ? 'ACTIVO' : ''}
+                      </span>
                     </button>
                   );
                 })
               )}
 
-              <button
-                type="button"
-                className={`btn ${activeUser?.id === 'default' ? 'btn-primary' : 'btn-secondary'}`}
-                style={{
-                  justifyContent: 'space-between',
-                  width: '100%',
-                  padding: '8px 12px',
-                  marginTop: '4px',
-                  borderStyle: 'dashed',
-                }}
-                onClick={() =>
-                  onSelectUser({ id: 'default', name: 'Espacio General (Anterior)' })
-                }
-              >
-                <span>
-                  <i className="fa-solid fa-database" /> Espacio General (Anterior)
-                </span>
-                {activeUser?.id === 'default' && (
-                  <span style={{ fontSize: '0.75rem', fontWeight: 700 }}>ACTIVO</span>
-                )}
-              </button>
+              {(() => {
+                const defSummary = summaryByUserId.get('default');
+                const defCount = defSummary
+                  ? defSummary.valvesWithDataCount > 0
+                    ? `${defSummary.valvesWithDataCount} válv. (${defSummary.plantsWithDataCount} pl.)`
+                    : 'Sin datos'
+                  : '';
+                const isDefActive = activeUser?.id === 'default';
+                return (
+                  <button
+                    type="button"
+                    className={`btn ${isDefActive ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{
+                      justifyContent: 'space-between',
+                      width: '100%',
+                      padding: '8px 12px',
+                      marginTop: '4px',
+                      borderStyle: 'dashed',
+                    }}
+                    onClick={() =>
+                      onSelectUser({ id: 'default', name: 'Espacio General (Anterior)' })
+                    }
+                  >
+                    <span>
+                      <i className="fa-solid fa-database" /> Espacio General (Anterior)
+                    </span>
+                    <span style={{ fontSize: '0.74rem', fontWeight: 700 }}>
+                      {defCount ? `${defCount}${isDefActive ? ' · ACTIVO' : ''}` : isDefActive ? 'ACTIVO' : ''}
+                    </span>
+                  </button>
+                );
+              })()}
             </div>
           </div>
 
