@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { createZeroShoots } from '../data/defaults';
+import React from 'react';
+import { createZeroShoots, MODULE_OPTIONS, VARIETY_OPTIONS } from '../data/defaults';
 import type {
   FlushKey,
   GrowthRateBasis,
@@ -14,6 +14,8 @@ import {
   getDaysBetweenDates,
   getShootsAvg,
   hasShootMeasurements,
+  normalizeModuleOption,
+  normalizeVarietyOption,
   resolvePlantPreviousLengths,
   resolveValveTurno,
   toNumericValue,
@@ -90,24 +92,9 @@ export const ValveView: React.FC<ValveViewProps> = ({
   lastSubmissionNotice = null,
   onDismissSubmissionNotice,
 }) => {
-  const modules = Array.from(new Set(valvesData.map((v) => v.modulo || '1')));
   const currentValve = valvesData[currentValveIndex];
   const diasTranscurridos = getDaysBetweenDates(fechaAnterior, fechaEvaluacion);
   const submittedCount = valvesData.filter((v) => Boolean(v.submittedAt)).length;
-  const [draftModulo, setDraftModulo] = useState(currentValve?.modulo || '1');
-
-  useEffect(() => {
-    setDraftModulo(currentValve?.modulo || '1');
-  }, [currentValve?.id, currentValve?.modulo]);
-
-  const commitValveModulo = () => {
-    if (!currentValve) return;
-    const cleaned = draftModulo.replace(/\D+/g, '').trim() || '1';
-    setDraftModulo(cleaned);
-    if (cleaned !== currentValve.modulo) {
-      onUpdateValveMeta(currentValveIndex, 'modulo', cleaned);
-    }
-  };
 
   const formatSubmittedTime = (iso?: string) => {
     if (!iso) return '';
@@ -146,7 +133,7 @@ export const ValveView: React.FC<ValveViewProps> = ({
             onChange={(e) => onFilterByModule(e.target.value)}
           >
             <option value="ALL">Todos los Módulos</option>
-            {modules.map((m) => (
+            {MODULE_OPTIONS.map((m) => (
               <option key={m} value={m}>
                 Módulo {m}
               </option>
@@ -308,23 +295,21 @@ export const ValveView: React.FC<ValveViewProps> = ({
                 <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
                   Módulo:
                 </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
+                <select
                   className="form-input"
-                  style={{ width: '58px', padding: '4px 6px', fontSize: '0.82rem', fontWeight: 700, textAlign: 'center' }}
-                  value={draftModulo}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onChange={(e) => setDraftModulo(e.target.value.replace(/\D+/g, ''))}
-                  onBlur={commitValveModulo}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  title="Número de módulo (sincronizado con la cabecera)"
-                />
+                  style={{ width: '68px', padding: '4px 6px', fontSize: '0.82rem', fontWeight: 700, textAlign: 'center', cursor: 'pointer' }}
+                  value={normalizeModuleOption(currentValve.modulo)}
+                  onChange={(e) =>
+                    onUpdateValveMeta(currentValveIndex, 'modulo', e.target.value)
+                  }
+                  title="Selecciona el módulo (sincronizado con la cabecera)"
+                >
+                  {MODULE_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
@@ -370,16 +355,21 @@ export const ValveView: React.FC<ValveViewProps> = ({
                 <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
                   Variedad:
                 </label>
-                <input
-                  type="text"
+                <select
                   className="form-input"
-                  style={{ width: '110px', padding: '4px 8px', fontSize: '0.82rem', fontWeight: 700 }}
-                  value={currentValve.variedad}
+                  style={{ width: '132px', padding: '4px 8px', fontSize: '0.82rem', fontWeight: 700, cursor: 'pointer' }}
+                  value={normalizeVarietyOption(currentValve.variedad)}
                   onChange={(e) =>
                     onUpdateValveMeta(currentValveIndex, 'variedad', e.target.value)
                   }
                   title="Variedad de la válvula actual (sincronizada con la cabecera)"
-                />
+                >
+                  {VARIETY_OPTIONS.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
               </div>
             </>
           )}

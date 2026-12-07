@@ -34,9 +34,10 @@ import {
   STORAGE_KEY_ACTIVE_USER,
   STORAGE_KEY_CATALOG,
   STORAGE_KEY_STATE,
+  VARIETY_OPTIONS,
 } from './data/defaults';
 import {
-  DEFAULT_USER_PROFILE,
+  buildPresetEvaluatorProfiles,
   deleteEvaluationDocFromFirestore,
   extractAndSaveCustomFirebaseKey,
   fetchAllEvaluatorsWorkspaces,
@@ -90,6 +91,7 @@ import {
   normalizeTurnoNumber,
   normalizeValveNumber,
   normalizeValvesList,
+  normalizeVarietyOption,
   normalizeWeekKey,
   normalizeWeeklyDates,
   normalizeWeeklyModuleData,
@@ -225,7 +227,11 @@ function buildInitialAppState(
           ? parsed.kpis
           : JSON.parse(JSON.stringify(DEFAULT_KPIS));
 
-      const fundoVal = parsed.fundo || DEFAULT_HEADER_METADATA.fundo;
+      const rawFundo = (parsed.fundo || '').trim();
+      const fundoVal =
+        !rawFundo || /^(fundo\s+)?don\s+luis(\s*-\s*pisco)?$/i.test(rawFundo)
+          ? 'San Antonio'
+          : rawFundo;
       const {
         updatedWeeklyData,
         updatedWeeklyTurnoData,
@@ -250,11 +256,11 @@ function buildInitialAppState(
         firstValve &&
         parsed.variedad &&
         parsed.variedad.trim() &&
-        parsed.variedad !== 'Ventura' &&
-        firstValve.variedad === 'Ventura' &&
+        normalizeVarietyOption(parsed.variedad) !== VARIETY_OPTIONS[0] &&
+        firstValve.variedad === VARIETY_OPTIONS[0] &&
         (!parsed.valvula || normalizeValveNumber(parsed.valvula) === firstValve.nombre)
       ) {
-        firstValve.variedad = parsed.variedad.trim();
+        firstValve.variedad = normalizeVarietyOption(parsed.variedad);
       }
 
       return {
@@ -268,7 +274,9 @@ function buildInitialAppState(
             : resolveValveTurno(firstValve, catalog)
           : normalizeTurnoNumber(parsed.turno),
         valvula: firstValve ? firstValve.nombre : normalizeValveNumber(parsed.valvula),
-        variedad: firstValve ? firstValve.variedad : parsed.variedad || DEFAULT_HEADER_METADATA.variedad,
+        variedad: firstValve
+          ? normalizeVarietyOption(firstValve.variedad)
+          : normalizeVarietyOption(parsed.variedad),
         semana: normalizeWeekKey(parsed.semana || activeWeek),
         fechaEvaluacion,
         fechaAnterior,
@@ -324,7 +332,7 @@ function buildInitialAppState(
           modulo: '1',
           turno: '1',
           fundo: template?.fundo || DEFAULT_HEADER_METADATA.fundo,
-          variedad: 'Ventura',
+          variedad: VARIETY_OPTIONS[0],
           evaluador: user!.name,
           updatedAt: 0,
           plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
@@ -426,9 +434,9 @@ export default function App() {
   const [activeUser, setActiveUser] = useState<EvaluatorProfile | null>(() =>
     loadInitialActiveUser(),
   );
-  const [registeredUsers, setRegisteredUsers] = useState<EvaluatorProfile[]>([
-    DEFAULT_USER_PROFILE,
-  ]);
+  const [registeredUsers, setRegisteredUsers] = useState<EvaluatorProfile[]>(() =>
+    buildPresetEvaluatorProfiles(),
+  );
   const [isLoadingUsers, setIsLoadingUsers] = useState<boolean>(true);
   const [modalUserOpen, setModalUserOpen] = useState<boolean>(() => !loadInitialActiveUser());
   const [appState, setAppState] = useState<AppState>(() =>
@@ -712,7 +720,11 @@ export default function App() {
         : remote.growthRateBasis || prev.growthRateBasis;
       const kpis = remote.kpis && remote.kpis.length > 0 ? remote.kpis : prev.kpis;
 
-      const mergedFundo = remote.fundo || prev.fundo;
+      const rawMergedFundo = (remote.fundo || prev.fundo || '').trim();
+      const mergedFundo =
+        !rawMergedFundo || /^(fundo\s+)?don\s+luis(\s*-\s*pisco)?$/i.test(rawMergedFundo)
+          ? 'San Antonio'
+          : rawMergedFundo;
       const mergedPlantHistory = mergeWeeklyPlantHistory(
         prev.weeklyPlantHistory,
         remote.weeklyPlantHistory,
@@ -753,11 +765,11 @@ export default function App() {
         activeValve &&
         remote.variedad &&
         remote.variedad.trim() &&
-        remote.variedad !== 'Ventura' &&
-        activeValve.variedad === 'Ventura' &&
+        normalizeVarietyOption(remote.variedad) !== VARIETY_OPTIONS[0] &&
+        activeValve.variedad === VARIETY_OPTIONS[0] &&
         (!remote.valvula || normalizeValveNumber(remote.valvula) === activeValve.nombre)
       ) {
-        activeValve.variedad = remote.variedad.trim();
+        activeValve.variedad = normalizeVarietyOption(remote.variedad);
       }
 
       const currBasal = (prev.seguimientoBasales || [])[currentBasalIndexRef.current];
@@ -780,7 +792,9 @@ export default function App() {
             : resolveValveTurno(activeValve, masterCatalogRef.current)
           : normalizeTurnoNumber(remote.turno ?? prev.turno),
         valvula: activeValve ? activeValve.nombre : normalizeValveNumber(remote.valvula || prev.valvula),
-        variedad: activeValve ? activeValve.variedad : remote.variedad || prev.variedad,
+        variedad: activeValve
+          ? normalizeVarietyOption(activeValve.variedad)
+          : normalizeVarietyOption(remote.variedad || prev.variedad),
         semana: remote.semana ? normalizeWeekKey(remote.semana) : prev.semana,
         fechaEvaluacion,
         fechaAnterior,
@@ -1054,14 +1068,14 @@ export default function App() {
       title: 'Agregar Nueva Válvula',
       defaultValue: formattedNum,
       defaultModule: activeValve?.modulo || '1',
-      defaultVariety: activeValve?.variedad || 'Ventura',
+      defaultVariety: normalizeVarietyOption(activeValve?.variedad),
       defaultTurno: activeValve?.turno || '1',
       onConfirm: ({ primary, secondary, tertiary, quaternary }) => {
         const valveName = primary.trim();
         if (!valveName) return;
         const modName = (secondary || '').replace(/\D+/g, '').trim() || '1';
         const match = getAutoCatalogMatch(masterCatalog, modName, valveName);
-        const variedad = (tertiary || '').trim() || match?.variedad || 'Ventura';
+        const variedad = normalizeVarietyOption(tertiary || match?.variedad);
         const turno =
           (quaternary || '').replace(/\D+/g, '').trim() ||
           (match?.turno ? normalizeTurnoNumber(match.turno) : '1');
@@ -1072,7 +1086,7 @@ export default function App() {
           nombre: valveName,
           modulo: modName,
           turno,
-          fundo: latestStateRef.current.fundo || 'Fundo Don Luis',
+          fundo: latestStateRef.current.fundo || 'San Antonio',
           variedad,
           evaluador: latestStateRef.current.evaluador,
           updatedAt: Date.now(),
@@ -1399,14 +1413,14 @@ export default function App() {
         : currValve.turno !== undefined
           ? currValve.turno
           : resolveValveTurno(currValve, masterCatalogRef.current);
-      const nextVariedad = catalogMatch?.variedad || currValve.variedad || 'Ventura';
+      const nextVariedad = normalizeVarietyOption(catalogMatch?.variedad || currValve.variedad);
 
       const newValve: ValveData = {
         id: `V-${userTag}-${nextValveNum}-${nowMs}-${Math.floor(Math.random() * 1000)}`,
         nombre: nextValveNum,
         modulo: nextMod,
         turno: nextTurno,
-        fundo: currValve.fundo || prev.fundo || 'Fundo Don Luis',
+        fundo: currValve.fundo || prev.fundo || 'San Antonio',
         variedad: nextVariedad,
         evaluador: prev.evaluador || activeUserRef.current?.name || '',
         updatedAt: nowMs,
@@ -1496,14 +1510,14 @@ export default function App() {
       title: 'Nuevo Seguimiento Basales',
       defaultValue: formattedNum,
       defaultModule: active?.modulo || '1',
-      defaultVariety: active?.variedad || 'Ventura',
+      defaultVariety: normalizeVarietyOption(active?.variedad),
       defaultTurno: active?.turno || '1',
       onConfirm: ({ primary, secondary, tertiary, quaternary }) => {
         const valName = primary.trim();
         if (!valName) return;
         const modName = (secondary || '').replace(/\D+/g, '').trim() || '1';
         const match = getAutoCatalogMatch(masterCatalogRef.current, modName, valName);
-        const variedad = (tertiary || '').trim() || match?.variedad || 'Ventura';
+        const variedad = normalizeVarietyOption(tertiary || match?.variedad);
         const turno =
           (quaternary || '').replace(/\D+/g, '').trim() ||
           (match?.turno ? normalizeTurnoNumber(match.turno) : '1');
@@ -1674,7 +1688,7 @@ export default function App() {
           '01',
           '1',
           '1',
-          'Ventura',
+          VARIETY_OPTIONS[0],
         );
         const deletedBasalesIds = Array.from(
           new Set([
@@ -1737,7 +1751,7 @@ export default function App() {
       const nextTurno = catalogMatch?.turno
         ? normalizeTurnoNumber(catalogMatch.turno)
         : currEntry.turno || '1';
-      const nextVariedad = catalogMatch?.variedad || currEntry.variedad || 'Ventura';
+      const nextVariedad = normalizeVarietyOption(catalogMatch?.variedad || currEntry.variedad);
 
       const nextEntry = createZeroBasalEntry(
         `B-${userTag}-${nextValveNum}-${nowMs}-${Math.floor(Math.random() * 1000)}`,
@@ -2009,7 +2023,7 @@ export default function App() {
           modulo: '1',
           turno: '1',
           fundo: prev.fundo || DEFAULT_HEADER_METADATA.fundo,
-          variedad: 'Ventura',
+          variedad: VARIETY_OPTIONS[0],
           evaluador: prev.evaluador,
           updatedAt: nowMs,
           plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
@@ -2026,7 +2040,7 @@ export default function App() {
           modulo: '1',
           turno: '1',
           valvula: '01',
-          variedad: 'Ventura',
+          variedad: VARIETY_OPTIONS[0],
           valves: [freshValve],
           deletedValveIds,
           weeklyPlantHistory: updatedHistory,

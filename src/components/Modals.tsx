@@ -1,10 +1,15 @@
 import React, { useEffect, useState } from 'react';
+import { MODULE_OPTIONS, VARIETY_OPTIONS } from '../data/defaults';
 import type {
   CloudWorkspaceSummary,
   EvaluatorProfile,
   MasterCatalogItem,
 } from '../types/phenology';
-import { parseCatalogFromExcelText } from '../utils/calculations';
+import {
+  normalizeModuleOption,
+  normalizeVarietyOption,
+  parseCatalogFromExcelText,
+} from '../utils/calculations';
 
 function formatCloudSummaryCount(ws?: CloudWorkspaceSummary): string {
   if (!ws) return '';
@@ -421,10 +426,10 @@ export const MasterCatalogModal: React.FC<MasterCatalogModalProps> = ({
   onNotify,
 }) => {
   const [draftCatalog, setDraftCatalog] = useState<MasterCatalogItem[]>(catalog);
-  const [modInput, setModInput] = useState('');
+  const [modInput, setModInput] = useState('1');
   const [turnoInput, setTurnoInput] = useState('');
   const [valvInput, setValvInput] = useState('');
-  const [varInput, setVarInput] = useState('');
+  const [varInput, setVarInput] = useState<string>(VARIETY_OPTIONS[0]);
   const [excelPaste, setExcelPaste] = useState('');
 
   useEffect(() => {
@@ -443,14 +448,14 @@ export const MasterCatalogModal: React.FC<MasterCatalogModalProps> = ({
     setDraftCatalog((prev) => [
       ...prev,
       {
-        modulo: modInput.trim() || '1',
+        modulo: normalizeModuleOption(modInput),
         turno: turnoInput.trim() || '1',
         valvula: valvInput.trim(),
-        variedad: varInput.trim(),
+        variedad: normalizeVarietyOption(varInput),
       },
     ]);
     setValvInput('');
-    setVarInput('');
+    setVarInput(VARIETY_OPTIONS[0]);
   };
 
   const handleImportExcel = () => {
@@ -616,15 +621,18 @@ export const MasterCatalogModal: React.FC<MasterCatalogModalProps> = ({
                 <label style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 600 }}>
                   N° Módulo:
                 </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
+                <select
                   className="form-input"
                   style={{ height: '30px', padding: '2px 6px', fontSize: '0.8rem' }}
-                  placeholder="Ej. 1"
-                  value={modInput}
-                  onChange={(e) => setModInput(e.target.value.replace(/\D+/g, ''))}
-                />
+                  value={normalizeModuleOption(modInput)}
+                  onChange={(e) => setModInput(e.target.value)}
+                >
+                  {MODULE_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 600 }}>
@@ -657,14 +665,18 @@ export const MasterCatalogModal: React.FC<MasterCatalogModalProps> = ({
                 <label style={{ fontSize: '0.7rem', color: '#64748b', fontWeight: 600 }}>
                   Variedad:
                 </label>
-                <input
-                  type="text"
+                <select
                   className="form-input"
                   style={{ height: '30px', padding: '2px 6px', fontSize: '0.8rem' }}
-                  placeholder="Ej. Ventura"
-                  value={varInput}
+                  value={normalizeVarietyOption(varInput)}
                   onChange={(e) => setVarInput(e.target.value)}
-                />
+                >
+                  {VARIETY_OPTIONS.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
               </div>
               <button
                 className="btn btn-sm btn-primary"
@@ -758,18 +770,20 @@ export const ActionDialogModal: React.FC<ActionDialogModalProps> = ({
   useEffect(() => {
     if (dialog) {
       setPrimary(dialog.defaultValue || '');
-      setSecondary(dialog.defaultModule || '');
-      setTertiary(dialog.defaultVariety || '');
-      setQuaternary(dialog.defaultTurno || '1');
       if (dialog.mode === 'prompt-valve') {
-        const matched = lookupAutoCatalog(
-          dialog.defaultModule || '1',
-          dialog.defaultValue || '',
-        );
+        const modVal = normalizeModuleOption(dialog.defaultModule);
+        const varVal = normalizeVarietyOption(dialog.defaultVariety);
+        setSecondary(modVal);
+        setTertiary(varVal);
+        setQuaternary(dialog.defaultTurno || '1');
+        const matched = lookupAutoCatalog(modVal, dialog.defaultValue || '');
         setAutoMatchedVar(matched?.variedad || null);
-        if (matched?.variedad) setTertiary(matched.variedad);
+        if (matched?.variedad) setTertiary(normalizeVarietyOption(matched.variedad));
         if (matched?.turno) setQuaternary(matched.turno);
       } else {
+        setSecondary(dialog.defaultModule || '');
+        setTertiary(dialog.defaultVariety || '');
+        setQuaternary(dialog.defaultTurno || '1');
         setAutoMatchedVar(null);
       }
     }
@@ -783,7 +797,7 @@ export const ActionDialogModal: React.FC<ActionDialogModalProps> = ({
     if (dialog.mode === 'prompt-valve') {
       const matched = lookupAutoCatalog(nextMod, nextValv);
       setAutoMatchedVar(matched?.variedad || null);
-      if (matched?.variedad) setTertiary(matched.variedad);
+      if (matched?.variedad) setTertiary(normalizeVarietyOption(matched.variedad));
       if (matched?.turno) setQuaternary(matched.turno);
     }
   };
@@ -861,17 +875,17 @@ export const ActionDialogModal: React.FC<ActionDialogModalProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
                 <div className="form-group">
                   <label>N° Módulo:</label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
+                  <select
                     className="form-input"
-                    placeholder="Ej. 1"
-                    value={secondary}
-                    onChange={(e) =>
-                      handleValveOrModuleChange(primary, e.target.value.replace(/\D+/g, ''))
-                    }
-                  />
+                    value={normalizeModuleOption(secondary)}
+                    onChange={(e) => handleValveOrModuleChange(primary, e.target.value)}
+                  >
+                    {MODULE_OPTIONS.map((m) => (
+                      <option key={m} value={m}>
+                        Módulo {m}
+                      </option>
+                    ))}
+                  </select>
                 </div>
                 <div className="form-group">
                   <label>N° Turno:</label>
@@ -895,12 +909,17 @@ export const ActionDialogModal: React.FC<ActionDialogModalProps> = ({
                     </span>
                   )}
                 </label>
-                <input
-                  type="text"
+                <select
                   className="form-input"
-                  value={tertiary}
+                  value={normalizeVarietyOption(tertiary)}
                   onChange={(e) => setTertiary(e.target.value)}
-                />
+                >
+                  {VARIETY_OPTIONS.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
               </div>
             </>
           )}
@@ -1010,7 +1029,7 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
                 type="text"
                 className="form-input"
                 style={{ flex: 1 }}
-                placeholder="Ej. Sarita Vásquez, Nélida Marquina..."
+                placeholder="Otro nombre de evaluadora..."
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 onKeyDown={(e) => {

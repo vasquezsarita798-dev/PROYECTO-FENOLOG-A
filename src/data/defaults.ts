@@ -16,6 +16,17 @@ export const STORAGE_KEY_APIKEY = 'reiter_firebase_apikey';
 export const STORAGE_KEY_ACTIVE_USER = 'reiter_active_user_v1';
 export const STORAGE_KEY_USERS_LIST = 'reiter_users_registry_v1';
 
+export const VARIETY_OPTIONS = ['Arana', 'Breeze', 'Cascade', 'Rosita', 'Raymi'] as const;
+export const MODULE_OPTIONS = ['1', '2', '3', '4'] as const;
+export const EVALUATOR_OPTIONS = [
+  'Mayli Chate',
+  'Fiorella Arias',
+  'Alison Riva',
+  'María Ormeño',
+  'Isabel Resurrección',
+  'Anyela Ramos',
+] as const;
+
 export function createDefaultShoots(baseLong: number, baseDiam: number): ShootMeasurement[] {
   return [
     {
@@ -79,12 +90,12 @@ export function createZeroPlant(num: number): PlantData {
 
 export function createZeroBasalEntry(
   id: string,
-  fundo = 'Fundo Don Luis - Pisco',
+  fundo = 'San Antonio',
   evaluador = '',
   valvula = '01',
   modulo = '1',
   turno = '1',
-  variedad = 'Ventura',
+  variedad = 'Arana',
 ): BasalTrackingEntry {
   return {
     id,
@@ -120,8 +131,8 @@ export const DEFAULT_VALVES_DATA: ValveData[] = [
     nombre: '01',
     modulo: '1',
     turno: '1',
-    fundo: 'Fundo Don Luis - Pisco',
-    variedad: 'Ventura',
+    fundo: 'San Antonio',
+    variedad: 'Arana',
     plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
   },
 ];
@@ -343,13 +354,13 @@ export const DEFAULT_KPIS: KpiCard[] = [
 ];
 
 export const DEFAULT_MASTER_CATALOG: MasterCatalogItem[] = [
-  { modulo: '1', turno: '1', valvula: '01', variedad: 'Ventura' },
-  { modulo: '1', turno: '1', valvula: '02', variedad: 'Ventura' },
-  { modulo: '1', turno: '2', valvula: '03', variedad: 'Biloxi' },
-  { modulo: '2', turno: '1', valvula: '04', variedad: 'Sekoya Pop' },
-  { modulo: '2', turno: '2', valvula: '05', variedad: 'Atlas' },
-  { modulo: '3', turno: '1', valvula: '06', variedad: 'Ventura' },
-  { modulo: '3', turno: '2', valvula: '07', variedad: 'Biloxi' },
+  { modulo: '1', turno: '1', valvula: '01', variedad: 'Arana' },
+  { modulo: '1', turno: '1', valvula: '02', variedad: 'Arana' },
+  { modulo: '1', turno: '2', valvula: '03', variedad: 'Breeze' },
+  { modulo: '2', turno: '1', valvula: '04', variedad: 'Cascade' },
+  { modulo: '2', turno: '2', valvula: '05', variedad: 'Rosita' },
+  { modulo: '3', turno: '1', valvula: '06', variedad: 'Raymi' },
+  { modulo: '4', turno: '1', valvula: '07', variedad: 'Breeze' },
 ];
 
 export const DEFAULT_NOTES =
@@ -376,16 +387,16 @@ export const DEFAULT_CHECKLIST: ChecklistItem[] = [
 export const DEFAULT_HEADER_METADATA = {
   companyTitle: 'REITER PERUVIAN BERRY S.A.C.',
   reportTitle: 'EVALUACIÓN FENOLÓGICA - ARÁNDANOS: 1er, 2do Y 3er FLUJO VEGETATIVO',
-  fundo: 'Fundo Don Luis - Pisco',
+  fundo: 'San Antonio',
   modulo: '1',
   turno: '1',
   valvula: '01',
-  variedad: 'Ventura',
+  variedad: 'Arana',
   semana: '47',
   fechaEvaluacion: '2026-11-16',
   fechaAnterior: '2026-11-09',
   growthRateBasis: 'global' as const,
-  evaluador: 'Nélida Marquina - Fenología',
+  evaluador: 'Mayli Chate',
   titleTable: 'Registro Consolidado por Módulo, Válvula y Planta',
   titleCharts: '3. Análisis Gráfico: Evolución Semanal por Módulo',
   titleGrowthSummary:

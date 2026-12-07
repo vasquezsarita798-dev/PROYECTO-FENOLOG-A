@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { createZeroShoots } from '../data/defaults';
+import React from 'react';
+import { createZeroShoots, MODULE_OPTIONS, VARIETY_OPTIONS } from '../data/defaults';
 import type {
   BasalTrackingEntry,
   FlushKey,
@@ -13,6 +13,8 @@ import {
   getShootsAvg,
   hasBasalEntryInputData,
   hasShootMeasurements,
+  normalizeModuleOption,
+  normalizeVarietyOption,
   resolveValveTurno,
   toNumericValue,
 } from '../utils/calculations';
@@ -88,25 +90,10 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
   lastSubmissionNotice = null,
   onDismissSubmissionNotice,
 }) => {
-  const modules = Array.from(new Set(basalesData.map((b) => b.modulo || '1')));
   const safeIdx = currentIndex >= 0 && currentIndex < basalesData.length ? currentIndex : 0;
   const currentEntry = basalesData[safeIdx];
   const diasTranscurridos = getDaysBetweenDates(fechaAnterior, fechaEvaluacion);
   const submittedCount = basalesData.filter((b) => Boolean(b.submittedAt)).length;
-  const [draftModulo, setDraftModulo] = useState(currentEntry?.modulo || '1');
-
-  useEffect(() => {
-    setDraftModulo(currentEntry?.modulo || '1');
-  }, [currentEntry?.id, currentEntry?.modulo]);
-
-  const commitModulo = () => {
-    if (!currentEntry) return;
-    const cleaned = draftModulo.replace(/\D+/g, '').trim() || '1';
-    setDraftModulo(cleaned);
-    if (cleaned !== currentEntry.modulo) {
-      onUpdateEntryMeta(safeIdx, 'modulo', cleaned);
-    }
-  };
 
   const formatSubmittedTime = (iso?: string) => {
     if (!iso) return '';
@@ -264,7 +251,7 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
             onChange={(e) => onFilterByModule(e.target.value)}
           >
             <option value="ALL">Todos los Módulos</option>
-            {modules.map((m) => (
+            {MODULE_OPTIONS.map((m) => (
               <option key={m} value={m}>
                 Módulo {m}
               </option>
@@ -438,26 +425,26 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
                 <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
                   Módulo:
                 </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
+                <select
                   className="form-input"
                   style={{
-                    width: '58px',
+                    width: '68px',
                     padding: '4px 6px',
                     fontSize: '0.82rem',
                     fontWeight: 700,
                     textAlign: 'center',
+                    cursor: 'pointer',
                   }}
-                  value={draftModulo}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onChange={(e) => setDraftModulo(e.target.value.replace(/\D+/g, ''))}
-                  onBlur={commitModulo}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') e.currentTarget.blur();
-                  }}
-                />
+                  value={normalizeModuleOption(currentEntry.modulo)}
+                  onChange={(e) => onUpdateEntryMeta(safeIdx, 'modulo', e.target.value)}
+                  title="Selecciona el módulo (1, 2, 3 o 4)"
+                >
+                  {MODULE_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -507,13 +494,25 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
                 <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
                   Variedad:
                 </label>
-                <input
-                  type="text"
+                <select
                   className="form-input"
-                  style={{ width: '110px', padding: '4px 8px', fontSize: '0.82rem', fontWeight: 700 }}
-                  value={currentEntry.variedad}
+                  style={{
+                    width: '132px',
+                    padding: '4px 8px',
+                    fontSize: '0.82rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                  value={normalizeVarietyOption(currentEntry.variedad)}
                   onChange={(e) => onUpdateEntryMeta(safeIdx, 'variedad', e.target.value)}
-                />
+                  title="Selecciona la variedad"
+                >
+                  {VARIETY_OPTIONS.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <button

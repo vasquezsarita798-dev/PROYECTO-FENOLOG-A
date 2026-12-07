@@ -23,7 +23,7 @@ import {
   type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { STORAGE_KEY_APIKEY, STORAGE_KEY_USERS_LIST } from '../data/defaults';
+import { EVALUATOR_OPTIONS, STORAGE_KEY_APIKEY, STORAGE_KEY_USERS_LIST } from '../data/defaults';
 import type {
   AppState,
   EvaluatorProfile,
@@ -75,17 +75,32 @@ export function getEvaluationDocId(userId?: string): string {
   return `reiter_fenologia__${userId}`;
 }
 
+export function buildPresetEvaluatorProfiles(): EvaluatorProfile[] {
+  return EVALUATOR_OPTIONS.map((name) => ({
+    id: sanitizeEvaluatorId(name),
+    name,
+  }));
+}
+
 function loadCachedEvaluators(): EvaluatorProfile[] {
+  const map = new Map<string, EvaluatorProfile>();
+  buildPresetEvaluatorProfiles().forEach((p) => map.set(p.id, p));
   try {
     const raw = localStorage.getItem(STORAGE_KEY_USERS_LIST);
     if (raw) {
       const parsed = JSON.parse(raw) as EvaluatorProfile[];
-      if (Array.isArray(parsed)) return parsed.filter((u) => u && u.id && u.name);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((u) => {
+          if (u && u.id && u.name && !map.has(u.id)) {
+            map.set(u.id, u);
+          }
+        });
+      }
     }
   } catch {
     // ignore
   }
-  return [];
+  return Array.from(map.values());
 }
 
 function saveCachedEvaluators(users: EvaluatorProfile[]): void {
@@ -100,8 +115,13 @@ export async function fetchRegisteredEvaluators(): Promise<EvaluatorProfile[]> {
   const cached = loadCachedEvaluators();
   if (!firestoreDb) return cached;
   try {
+    const presetList = buildPresetEvaluatorProfiles();
+    const presetIds = new Set(presetList.map((p) => p.id));
     const map = new Map<string, EvaluatorProfile>();
-    cached.forEach((u) => map.set(u.id, u));
+    presetList.forEach((p) => map.set(p.id, p));
+    cached.forEach((u) => {
+      if (!presetIds.has(u.id)) map.set(u.id, u);
+    });
 
     const docRef = doc(firestoreDb, 'evaluaciones', 'reiter_fenologia__usuarios');
     const snap = await getDocServerFirst(docRef);
@@ -132,7 +152,14 @@ export async function fetchRegisteredEvaluators(): Promise<EvaluatorProfile[]> {
       // Ignore collection scan failure if rules restrict listing
     }
 
-    const merged = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    const merged = Array.from(map.values()).sort((a, b) => {
+      const idxA = EVALUATOR_OPTIONS.indexOf(a.name as (typeof EVALUATOR_OPTIONS)[number]);
+      const idxB = EVALUATOR_OPTIONS.indexOf(b.name as (typeof EVALUATOR_OPTIONS)[number]);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a.name.localeCompare(b.name);
+    });
     saveCachedEvaluators(merged);
     return merged;
   } catch (err) {

@@ -1,4 +1,4 @@
-import { createZeroShoots } from '../data/defaults';
+import { createZeroShoots, MODULE_OPTIONS, VARIETY_OPTIONS } from '../data/defaults';
 import type {
   BasalTrackingEntry,
   FlattenedPlantRow,
@@ -70,12 +70,23 @@ export function splitHeaderModuleAndTurno(
   };
 }
 
+export function normalizeVarietyOption(raw?: string): string {
+  const trimmed = (raw || '').trim().toLowerCase();
+  const matched = VARIETY_OPTIONS.find((opt) => opt.toLowerCase() === trimmed);
+  return matched || VARIETY_OPTIONS[0];
+}
+
+export function normalizeModuleOption(raw?: string): string {
+  const num = normalizeModuleNumber(raw);
+  return (MODULE_OPTIONS as readonly string[]).includes(num) ? num : '1';
+}
+
 export function normalizeMasterCatalog(catalog: MasterCatalogItem[]): MasterCatalogItem[] {
   return (catalog || []).map((item) => ({
     modulo: normalizeModuleNumber(item.modulo),
     turno: normalizeTurnoNumber(item.turno),
     valvula: normalizeValveNumber(item.valvula),
-    variedad: (item.variedad || 'Ventura').trim(),
+    variedad: normalizeVarietyOption(item.variedad),
   }));
 }
 
@@ -93,6 +104,7 @@ export function normalizeValvesList(
       nombre: val,
       modulo: mod,
       turno: normalizeTurnoNumber(turnoRaw),
+      variedad: normalizeVarietyOption(v.variedad),
     };
   });
 }
@@ -312,7 +324,10 @@ export function formatDisplayDate(ymd?: string): string {
   if (!ymd) return '-';
   const parts = ymd.split('-');
   if (parts.length !== 3) return ymd;
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  const d = parseInt(parts[2], 10);
+  const m = parseInt(parts[1], 10);
+  if (Number.isNaN(d) || Number.isNaN(m)) return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  return `${d}/${m}/${parts[0]}`;
 }
 
 export function getAutoCatalogMatch(
@@ -515,6 +530,7 @@ export function normalizeBasalesList(
       modulo: mod,
       valvula: val,
       turno: normalizeTurnoNumber(turnoRaw),
+      variedad: normalizeVarietyOption(entry.variedad),
       cant_flujo1: entry.cant_flujo1 ?? '',
       cant_flujo2: entry.cant_flujo2 ?? '',
       cant_flujo3: entry.cant_flujo3 ?? '',
@@ -791,7 +807,7 @@ export function getFlattenedPlantRows(
   valvesData.forEach((valve, vIdx) => {
     if (onlyWithInput && isUntouchedDemoValve(valve)) return;
 
-    const fundo = valve.fundo || defaultFundo || 'Fundo Don Luis - Pisco';
+    const fundo = valve.fundo || defaultFundo || 'San Antonio';
     const modulo = normalizeModuleNumber(valve.modulo);
     const turno = resolveValveTurno(valve, masterCatalog);
     const valvulaNum = normalizeValveNumber(valve.nombre);
@@ -869,7 +885,7 @@ export function getFlattenedPlantRows(
         modulo,
         turno,
         valvula: valvulaNum,
-        variedad: valve.variedad ?? 'Ventura',
+        variedad: valve.variedad ?? VARIETY_OPTIONS[0],
         planta: plant.nombre,
         cant_f1: cantF1,
         long_f1: f1Long,

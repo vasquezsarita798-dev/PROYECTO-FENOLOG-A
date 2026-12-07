@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { MODULE_OPTIONS, VARIETY_OPTIONS } from '../data/defaults';
 import type {
   GrowthRateBasis,
   MasterCatalogItem,
@@ -7,7 +8,11 @@ import type {
   WeeklyModuleData,
   WeeklyPlantHistory,
 } from '../types/phenology';
-import { getFlattenedPlantRows } from '../utils/calculations';
+import {
+  getFlattenedPlantRows,
+  normalizeModuleOption,
+  normalizeVarietyOption,
+} from '../utils/calculations';
 
 interface ConsolidatedTableViewProps {
   valvesData: ValveData[];
@@ -173,6 +178,44 @@ export const ConsolidatedTableView: React.FC<ConsolidatedTableViewProps> = ({
                         ? row[col.id]
                         : '';
                   const isNum = col.type === 'number';
+                  if (col.id === 'modulo') {
+                    return (
+                      <td key={col.id}>
+                        <select
+                          className="cell-input"
+                          value={normalizeModuleOption(String(val))}
+                          onChange={(e) =>
+                            onUpdateFlatCell(row.vIdx, row.pIdx, col.id, e.target.value)
+                          }
+                        >
+                          {MODULE_OPTIONS.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    );
+                  }
+                  if (col.id === 'variedad') {
+                    return (
+                      <td key={col.id}>
+                        <select
+                          className="cell-input"
+                          value={normalizeVarietyOption(String(val))}
+                          onChange={(e) =>
+                            onUpdateFlatCell(row.vIdx, row.pIdx, col.id, e.target.value)
+                          }
+                        >
+                          {VARIETY_OPTIONS.map((v) => (
+                            <option key={v} value={v}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                    );
+                  }
                   return (
                     <td key={col.id}>
                       <input
@@ -180,9 +223,6 @@ export const ConsolidatedTableView: React.FC<ConsolidatedTableViewProps> = ({
                         step="any"
                         className={`cell-input ${isNum ? 'number' : ''}`}
                         value={val}
-                        onFocus={(e) => {
-                          if (col.id === 'modulo') e.currentTarget.select();
-                        }}
                         onChange={(e) =>
                           onUpdateFlatCell(row.vIdx, row.pIdx, col.id, e.target.value)
                         }

@@ -20,18 +20,62 @@ import {
   resolveValveTurno,
 } from './calculations';
 
+function formatExportDate(raw?: string): string {
+  if (!raw) return '';
+  const clean = raw.trim().slice(0, 10);
+  if (clean.includes('-')) {
+    const parts = clean.split('-');
+    if (parts.length === 3) {
+      const y = parts[0];
+      const m = parseInt(parts[1], 10);
+      const d = parseInt(parts[2], 10);
+      if (!Number.isNaN(m) && !Number.isNaN(d)) {
+        return `${d}/${m}/${y}`;
+      }
+    }
+  }
+  if (clean.includes('/')) {
+    const parts = clean.split('/');
+    if (parts.length === 3) {
+      const d = parseInt(parts[0], 10);
+      const m = parseInt(parts[1], 10);
+      const y = parts[2];
+      if (!Number.isNaN(m) && !Number.isNaN(d)) {
+        return `${d}/${m}/${y}`;
+      }
+    }
+  }
+  return raw;
+}
+
+function formatExportFundo(raw?: string): string {
+  const cleaned = (raw || '').trim();
+  if (!cleaned || /^(fundo\s+)?don\s+luis(\s*-\s*pisco)?$/i.test(cleaned)) {
+    return 'San Antonio';
+  }
+  const withoutPrefix = cleaned.replace(/^fundo\s+/i, '').trim();
+  return withoutPrefix || 'San Antonio';
+}
+
+function formatExportPlantNumber(raw?: string): string {
+  const cleaned = (raw || '').trim();
+  const match = cleaned.match(/^(?:planta|pta\.?|p-?)\s*0*(\d+)$/i) || cleaned.match(/^0*(\d+)$/);
+  if (match) return match[1];
+  return cleaned.replace(/^planta\s*/i, '').trim() || cleaned;
+}
+
 function formatUploadDateTime(submittedAt?: string, updatedAt?: number): string {
   const raw = submittedAt || (updatedAt ? new Date(updatedAt).toISOString() : '');
   if (!raw) return '';
   const dt = new Date(raw);
   if (Number.isNaN(dt.getTime())) return '';
-  const dd = String(dt.getDate()).padStart(2, '0');
-  const mm = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = dt.getDate();
+  const m = dt.getMonth() + 1;
   const yyyy = dt.getFullYear();
   const hh = String(dt.getHours()).padStart(2, '0');
   const min = String(dt.getMinutes()).padStart(2, '0');
   const ss = String(dt.getSeconds()).padStart(2, '0');
-  return `${dd}/${mm}/${yyyy} ${hh}:${min}:${ss}`;
+  return `${d}/${m}/${yyyy} ${hh}:${min}:${ss}`;
 }
 
 export function exportToExcel(
@@ -74,9 +118,9 @@ export function exportToExcel(
   enteredValves.forEach(({ valve: v, plants }) => {
     const fechaHoraSubida = formatUploadDateTime(v.submittedAt, v.updatedAt);
     const valveEvaluador = v.evaluador || evaluador || '';
-    const valveFundo = v.fundo || fundo || '';
-    const valveFechaAnt = v.fechaAnterior || fechaAnterior;
-    const valveFechaEval = v.fechaEvaluacion || fechaEvaluacion;
+    const valveFundo = formatExportFundo(v.fundo || fundo);
+    const valveFechaAnt = formatExportDate(v.fechaAnterior || fechaAnterior);
+    const valveFechaEval = formatExportDate(v.fechaEvaluacion || fechaEvaluacion);
     const valveTurno = v.turno || resolveValveTurno(v, masterCatalog);
 
     plants.forEach(({ plant: p }) => {
@@ -95,7 +139,7 @@ export function exportToExcel(
         Turno: valveTurno,
         Válvula: v.nombre,
         Variedad: v.variedad,
-        'N°_Planta': p.nombre,
+        'N°_Planta': formatExportPlantNumber(p.nombre),
         'Altura_Planta(cm)': p.altura_planta === undefined ? '' : p.altura_planta,
         Total_Brotes_1er_Flujo: cantF1,
         Inactivo: p.inactivos,
@@ -144,19 +188,24 @@ export function exportToExcel(
   });
 
   // 2. Hoja Resumen por Planta y Válvula
+  const exportFechaAnterior = formatExportDate(fechaAnterior);
+  const exportFechaEvaluacion = formatExportDate(fechaEvaluacion);
+
   const wsSummaryData: Record<string, string | number>[] = flatRows.map((r) => {
     const valve = valvesData[r.vIdx];
     const rowObj: Record<string, string | number> = {
       'Fecha y Hora Subida': valve ? formatUploadDateTime(valve.submittedAt, valve.updatedAt) : '',
       Evaluador: valve?.evaluador || evaluador || '',
-      'Fecha Anterior': fechaAnterior,
-      'Fecha Evaluación': fechaEvaluacion,
-      Fundo: String(r.fundo || fundo || ''),
+      'Fecha Anterior': exportFechaAnterior,
+      'Fecha Evaluación': exportFechaEvaluacion,
+      Fundo: formatExportFundo(String(r.fundo || fundo || '')),
       Semana: activeWeek,
     };
     currentColumns.forEach((c) => {
       if (c.id === 'prev_long_prom' && !r.has_prev_long) {
         rowObj[c.title] = '';
+      } else if (c.id === 'planta') {
+        rowObj[c.title] = formatExportPlantNumber(String(r[c.id] ?? ''));
       } else {
         rowObj[c.title] = r[c.id] ?? '';
       }
@@ -167,8 +216,8 @@ export function exportToExcel(
   const avgRow: Record<string, string | number> = {
     'Fecha y Hora Subida': '-',
     Evaluador: '-',
-    'Fecha Anterior': fechaAnterior,
-    'Fecha Evaluación': fechaEvaluacion,
+    'Fecha Anterior': exportFechaAnterior,
+    'Fecha Evaluación': exportFechaEvaluacion,
     Fundo: '-',
     Semana: activeWeek,
   };
@@ -253,9 +302,9 @@ export function exportToExcel(
   const wsBasalesData: Record<string, string | number | undefined>[] = enteredBasales.map((b) => {
     const fechaHoraSubida = formatUploadDateTime(b.submittedAt, b.updatedAt);
     const bEvaluador = b.evaluador || evaluador || '';
-    const bFundo = b.fundo || fundo || '';
-    const bFechaAnt = b.fechaAnterior || fechaAnterior;
-    const bFechaEval = b.fechaEvaluacion || fechaEvaluacion;
+    const bFundo = formatExportFundo(b.fundo || fundo);
+    const bFechaAnt = formatExportDate(b.fechaAnterior || fechaAnterior);
+    const bFechaEval = formatExportDate(b.fechaEvaluacion || fechaEvaluacion);
     const bTurno =
       b.turno ||
       resolveValveTurno(

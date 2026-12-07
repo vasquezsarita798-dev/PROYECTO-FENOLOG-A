@@ -1,6 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
+import { EVALUATOR_OPTIONS, MODULE_OPTIONS, VARIETY_OPTIONS } from '../data/defaults';
 import type { GrowthRateBasis } from '../types/phenology';
-import { formatDisplayDate, getDaysBetweenDates } from '../utils/calculations';
+import {
+  formatDisplayDate,
+  getDaysBetweenDates,
+  normalizeModuleOption,
+  normalizeVarietyOption,
+} from '../utils/calculations';
 
 interface HeaderSectionProps {
   isEditMode: boolean;
@@ -72,19 +78,10 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
   const diasTranscurridos = getDaysBetweenDates(fechaAnterior, fechaEvaluacion);
   const isInvertedDates =
     Boolean(fechaAnterior && fechaEvaluacion) && fechaAnterior > fechaEvaluacion;
-  const [draftModulo, setDraftModulo] = useState(modulo);
-
-  useEffect(() => {
-    setDraftModulo(modulo);
-  }, [modulo]);
-
-  const commitModulo = () => {
-    const cleaned = draftModulo.replace(/\D+/g, '').trim() || '1';
-    setDraftModulo(cleaned);
-    if (cleaned !== modulo) {
-      onUpdateField('modulo', cleaned);
-    }
-  };
+  const currentEvaluadorOptions =
+    evaluador && !(EVALUATOR_OPTIONS as readonly string[]).includes(evaluador)
+      ? [...EVALUATOR_OPTIONS, evaluador]
+      : [...EVALUATOR_OPTIONS];
 
   return (
     <section className="header-card" id="headerSection">
@@ -290,25 +287,20 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           <span className="meta-label">
             <i className="fa-solid fa-cubes-stacked" /> N° Módulo
           </span>
-          <input
-            type="text"
-            inputMode="numeric"
-            pattern="[0-9]*"
+          <select
             id="metaModulo"
             className="meta-value"
-            style={{ background: 'transparent', width: '100%' }}
-            placeholder="1"
-            value={draftModulo}
-            onFocus={(e) => e.currentTarget.select()}
-            onChange={(e) => setDraftModulo(e.target.value.replace(/\D+/g, ''))}
-            onBlur={commitModulo}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.currentTarget.blur();
-              }
-            }}
-            title="Ingresa solo el número de módulo"
-          />
+            style={{ background: 'transparent', width: '100%', cursor: 'pointer' }}
+            value={normalizeModuleOption(modulo)}
+            onChange={(e) => onUpdateField('modulo', e.target.value)}
+            title="Selecciona el módulo (1, 2, 3 o 4)"
+          >
+            {MODULE_OPTIONS.map((m) => (
+              <option key={m} value={m}>
+                {m}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="meta-item">
@@ -349,16 +341,20 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           <span className="meta-label">
             <i className="fa-solid fa-leaf" /> Variedad
           </span>
-          <input
-            type="text"
+          <select
             id="metaVariedad"
             className="meta-value"
-            style={{ background: 'transparent', width: '100%' }}
-            placeholder="Ventura"
-            value={variedad}
+            style={{ background: 'transparent', width: '100%', cursor: 'pointer' }}
+            value={normalizeVarietyOption(variedad)}
             onChange={(e) => onUpdateField('variedad', e.target.value)}
-            title="Variedad sincronizada con la válvula activa"
-          />
+            title="Selecciona la variedad de la válvula activa"
+          >
+            {VARIETY_OPTIONS.map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="meta-item">
@@ -385,16 +381,20 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           <span className="meta-label">
             <i className="fa-solid fa-user-check" /> Evaluador(a)
           </span>
-          <input
-            type="text"
+          <select
             id="metaEvaluador"
             className="meta-value"
-            style={{ background: 'transparent', width: '100%' }}
-            placeholder="Nombre del evaluador"
-            value={evaluador}
+            style={{ background: 'transparent', width: '100%', cursor: 'pointer' }}
+            value={evaluador || EVALUATOR_OPTIONS[0]}
             onChange={(e) => onUpdateField('evaluador', e.target.value)}
-            title="Nombre del evaluador(a) que registra los datos"
-          />
+            title="Selecciona la evaluadora que registra los datos"
+          >
+            {currentEvaluadorOptions.map((ev) => (
+              <option key={ev} value={ev}>
+                {ev}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
     </section>
