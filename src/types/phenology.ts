@@ -65,6 +65,7 @@ export interface BasalTrackingEntry {
   fechaAnterior?: string;
   submittedAt?: string;
   updatedAt?: number;
+  plantas?: PlantData[];
   cant_flujo1?: NumericInput;
   cant_flujo2?: NumericInput;
   cant_flujo3?: NumericInput;
@@ -81,9 +82,9 @@ export interface BasalTrackingEntry {
   altura_planta?: NumericInput;
   dias?: number;
   observaciones?: string;
-  flujo1: ShootMeasurement[];
+  flujo1?: ShootMeasurement[];
   flujo2?: ShootMeasurement[];
-  flujo3: ShootMeasurement[];
+  flujo3?: ShootMeasurement[];
   brotes?: ShootMeasurement[];
 }
 

@@ -106,22 +106,8 @@ export function createZeroBasalEntry(
     variedad,
     evaluador,
     updatedAt: 0,
-    cant_flujo1: '',
-    cant_flujo2: '',
-    cant_flujo3: '',
-    induccion: '',
-    inactivos: '',
-    vigorosos: '',
-    no_vigorosos: '',
-    basales: '',
-    retonos: '',
-    despunte: '',
-    altura_planta: '',
-    dias: 7,
+    plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
     observaciones: '',
-    flujo1: createZeroShoots(),
-    flujo2: createZeroShoots(),
-    flujo3: createZeroShoots(),
   };
 }
 

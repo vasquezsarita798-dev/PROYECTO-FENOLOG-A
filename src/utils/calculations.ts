@@ -471,38 +471,6 @@ export function hasValveInputData(valve: ValveData): boolean {
   return (valve.plantas || []).some((plant) => hasPlantInputData(plant));
 }
 
-export function hasBasalEntryInputData(entry: BasalTrackingEntry): boolean {
-  if (!entry) return false;
-  if (
-    hasValidNumber(entry.cant_flujo1) ||
-    hasValidNumber(entry.cant_flujo2) ||
-    hasValidNumber(entry.cant_flujo3) ||
-    hasValidNumber(entry.induccion) ||
-    hasValidNumber(entry.inactivos) ||
-    hasValidNumber(entry.vigorosos) ||
-    hasValidNumber(entry.no_vigorosos) ||
-    hasValidNumber(entry.basales) ||
-    hasValidNumber(entry.retonos) ||
-    hasValidNumber(entry.despunte) ||
-    hasValidNumber(entry.altura_planta) ||
-    hasValidNumber(entry.prev_long_f1) ||
-    hasValidNumber(entry.prev_long_f2) ||
-    hasValidNumber(entry.prev_long_f3)
-  ) {
-    return true;
-  }
-  if ((entry.observaciones || '').trim() !== '') return true;
-  if (
-    hasShootMeasurements(entry.flujo1) ||
-    hasShootMeasurements(entry.flujo2) ||
-    hasShootMeasurements(entry.flujo3) ||
-    hasShootMeasurements(entry.brotes)
-  ) {
-    return true;
-  }
-  return false;
-}
-
 function normalizeFiveShoots(arr?: ShootMeasurement[]): ShootMeasurement[] {
   if (arr && arr.length === 5) return arr;
   return [1, 2, 3, 4, 5].map((num, idx) => ({
@@ -510,6 +478,80 @@ function normalizeFiveShoots(arr?: ShootMeasurement[]): ShootMeasurement[] {
     longitud: arr?.[idx]?.longitud ?? '',
     diametro: arr?.[idx]?.diametro ?? '',
   }));
+}
+
+function normalizeBasalPlant(plant: Partial<PlantData>, idx: number): PlantData {
+  return {
+    id: plant.id || `P-${idx + 1}`,
+    nombre: plant.nombre || `Planta ${idx + 1}`,
+    cant_flujo1: plant.cant_flujo1 ?? '',
+    cant_flujo2: plant.cant_flujo2 ?? '',
+    cant_flujo3: plant.cant_flujo3 ?? '',
+    prev_long_f1: plant.prev_long_f1,
+    prev_long_f2: plant.prev_long_f2,
+    prev_long_f3: plant.prev_long_f3,
+    induccion: plant.induccion ?? '',
+    inactivos: plant.inactivos ?? '',
+    vigorosos: plant.vigorosos ?? '',
+    no_vigorosos: plant.no_vigorosos ?? '',
+    basales: plant.basales ?? '',
+    retonos: plant.retonos ?? '',
+    despunte: plant.despunte ?? '',
+    altura_planta: plant.altura_planta ?? '',
+    dias: plant.dias ?? 7,
+    observaciones: plant.observaciones ?? '',
+    flujo1: normalizeFiveShoots(plant.flujo1),
+    flujo2: normalizeFiveShoots(plant.flujo2),
+    flujo3: normalizeFiveShoots(plant.flujo3),
+  };
+}
+
+export function getBasalEntryPlants(entry: BasalTrackingEntry): PlantData[] {
+  if (!entry) return [1, 2, 3].map((n) => normalizeBasalPlant({}, n - 1));
+  if (entry.plantas && entry.plantas.length > 0) {
+    return entry.plantas.map((p, idx) => normalizeBasalPlant(p, idx));
+  }
+  const rawFlujo1 =
+    hasShootMeasurements(entry.flujo1) || !hasShootMeasurements(entry.brotes)
+      ? entry.flujo1
+      : entry.brotes;
+  const legacyPlant1 = normalizeBasalPlant(
+    {
+      id: 'P-1',
+      nombre: 'Planta 1',
+      cant_flujo1: entry.cant_flujo1,
+      cant_flujo2: entry.cant_flujo2,
+      cant_flujo3: entry.cant_flujo3,
+      prev_long_f1: entry.prev_long_f1,
+      prev_long_f2: entry.prev_long_f2,
+      prev_long_f3: entry.prev_long_f3,
+      induccion: entry.induccion,
+      inactivos: entry.inactivos,
+      vigorosos: entry.vigorosos,
+      no_vigorosos: entry.no_vigorosos,
+      basales: entry.basales,
+      retonos: entry.retonos,
+      despunte: entry.despunte,
+      altura_planta: entry.altura_planta,
+      dias: entry.dias,
+      observaciones: entry.observaciones,
+      flujo1: rawFlujo1,
+      flujo2: entry.flujo2,
+      flujo3: entry.flujo3,
+    },
+    0,
+  );
+  return [legacyPlant1, normalizeBasalPlant({}, 1), normalizeBasalPlant({}, 2)];
+}
+
+export function hasBasalEntryInputData(entry: BasalTrackingEntry): boolean {
+  if (!entry) return false;
+  return getBasalEntryPlants(entry).some((p) => hasPlantInputData(p));
+}
+
+export function filterBasalEntryPlantsWithData(entry: BasalTrackingEntry): PlantData[] {
+  if (!entry) return [];
+  return getBasalEntryPlants(entry).filter((p) => hasPlantInputData(p));
 }
 
 export function normalizeBasalesList(
@@ -521,31 +563,21 @@ export function normalizeBasalesList(
     const val = normalizeValveNumber(entry.valvula);
     const catMatch = getAutoCatalogMatch(catalog, mod, val);
     const turnoRaw = entry.turno || catMatch?.turno;
-    const rawFlujo1 =
-      hasShootMeasurements(entry.flujo1) || !hasShootMeasurements(entry.brotes)
-        ? entry.flujo1
-        : entry.brotes;
+    const plantas = getBasalEntryPlants(entry);
     return {
-      ...entry,
+      id: entry.id,
       modulo: mod,
       valvula: val,
       turno: normalizeTurnoNumber(turnoRaw),
+      fundo: entry.fundo,
       variedad: normalizeVarietyOption(entry.variedad),
-      cant_flujo1: entry.cant_flujo1 ?? '',
-      cant_flujo2: entry.cant_flujo2 ?? '',
-      cant_flujo3: entry.cant_flujo3 ?? '',
-      induccion: entry.induccion ?? '',
-      inactivos: entry.inactivos ?? '',
-      vigorosos: entry.vigorosos ?? '',
-      no_vigorosos: entry.no_vigorosos ?? '',
-      basales: entry.basales ?? '',
-      retonos: entry.retonos ?? '',
-      despunte: entry.despunte ?? '',
-      altura_planta: entry.altura_planta ?? '',
-      dias: entry.dias ?? 7,
-      flujo1: normalizeFiveShoots(rawFlujo1),
-      flujo2: normalizeFiveShoots(entry.flujo2),
-      flujo3: normalizeFiveShoots(entry.flujo3),
+      evaluador: entry.evaluador,
+      fechaEvaluacion: entry.fechaEvaluacion,
+      fechaAnterior: entry.fechaAnterior,
+      submittedAt: entry.submittedAt,
+      updatedAt: entry.updatedAt,
+      observaciones: entry.observaciones ?? '',
+      plantas,
     };
   });
 }

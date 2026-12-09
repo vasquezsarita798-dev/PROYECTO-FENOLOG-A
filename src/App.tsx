@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AgronomySections } from './components/AgronomySections';
-import { BasalesTrackingView, type BasalNumericField } from './components/BasalesTrackingView';
+import { BasalesTrackingView } from './components/BasalesTrackingView';
 import { ChartsSection } from './components/ChartsSection';
 import { ConsolidatedTableView } from './components/ConsolidatedTableView';
 import { GrowthRateSummarySection } from './components/GrowthRateSummarySection';
@@ -79,6 +79,7 @@ import {
   extractPlantHistoryFromValves,
   filterValvesWithInputData,
   getAutoCatalogMatch,
+  getBasalEntryPlants,
   getPreviousWeekKey,
   getShootsAvg,
   getSortedWeekKeys,
@@ -1576,7 +1577,7 @@ export default function App() {
 
   const handleUpdateBasalMeta = (
     idx: number,
-    field: 'modulo' | 'turno' | 'valvula' | 'variedad' | 'observaciones',
+    field: 'modulo' | 'turno' | 'valvula' | 'variedad',
     value: string,
   ) => {
     const now = Date.now();
@@ -1602,21 +1603,84 @@ export default function App() {
     });
   };
 
-  const handleUpdateBasalField = (
+  const handleAddPlantToBasalEntry = (idx: number) => {
+    const now = Date.now();
+    updateStateAndPersist((prev) => {
+      const list = prev.seguimientoBasales || [];
+      const updated = list.map((b, i) => {
+        if (i !== idx) return b;
+        const plants = getBasalEntryPlants(b);
+        const nextNum = plants.length + 1;
+        return {
+          ...b,
+          updatedAt: now,
+          plantas: [...plants, createZeroPlant(nextNum)],
+        };
+      });
+      return { ...prev, seguimientoBasales: updated };
+    });
+  };
+
+  const handleDeletePlantFromBasalEntry = (idx: number, pIdx: number) => {
+    const list = appState.seguimientoBasales || [];
+    const target = list[idx];
+    if (!target) return;
+    const plants = getBasalEntryPlants(target);
+    if (plants.length <= 1) {
+      notify('Debe haber al menos 1 planta en el Seguimiento Basales.');
+      return;
+    }
+    setDialogRequest({
+      mode: 'confirm',
+      title: 'Eliminar Planta de Seguimiento Basales',
+      message: `¿Eliminar ${plants[pIdx]?.nombre || `Planta ${pIdx + 1}`} de la Válvula ${target.valvula}?`,
+      onConfirm: () => {
+        const now = Date.now();
+        updateStateAndPersist((prev) => {
+          const currList = prev.seguimientoBasales || [];
+          const updated = currList.map((b, i) => {
+            if (i !== idx) return b;
+            const currPlants = getBasalEntryPlants(b);
+            return {
+              ...b,
+              updatedAt: now,
+              plantas: currPlants.filter((_, pi) => pi !== pIdx),
+            };
+          });
+          return { ...prev, seguimientoBasales: updated };
+        });
+      },
+    });
+  };
+
+  const handleUpdateBasalPlantField = <K extends keyof PlantData>(
     idx: number,
-    field: BasalNumericField,
-    value: NumericInput,
+    pIdx: number,
+    field: K,
+    value: PlantData[K],
   ) => {
     const now = Date.now();
     updateStateAndPersist((prev) => {
       const list = prev.seguimientoBasales || [];
-      const updated = list.map((b, i) => (i === idx ? { ...b, [field]: value, updatedAt: now } : b));
+      const updated = list.map((b, i) => {
+        if (i !== idx) return b;
+        const plants = getBasalEntryPlants(b);
+        const nextPlants = plants.map((p, pi) => (pi === pIdx ? { ...p, [field]: value } : p));
+        return {
+          ...b,
+          evaluador: prev.evaluador || b.evaluador,
+          fundo: prev.fundo || b.fundo,
+          updatedAt: now,
+          plantas: nextPlants,
+        };
+      });
       return { ...prev, seguimientoBasales: updated };
     });
   };
 
   const handleUpdateBasalShootValue = (
     idx: number,
+    pIdx: number,
     flushKey: FlushKey,
     bIdx: number,
     prop: 'longitud' | 'diametro',
@@ -1627,10 +1691,20 @@ export default function App() {
       const list = prev.seguimientoBasales || [];
       const updated = list.map((entry, i) => {
         if (i !== idx) return entry;
-        const baseFlush =
-          entry[flushKey] && entry[flushKey]!.length === 5 ? entry[flushKey]! : createZeroShoots();
-        const updatedFlush = baseFlush.map((s, bi) => (bi === bIdx ? { ...s, [prop]: value } : s));
-        return { ...entry, updatedAt: now, [flushKey]: updatedFlush };
+        const plants = getBasalEntryPlants(entry);
+        const nextPlants = plants.map((p, pi) => {
+          if (pi !== pIdx) return p;
+          const baseFlush = p[flushKey] && p[flushKey]!.length === 5 ? p[flushKey]! : createZeroShoots();
+          const updatedFlush = baseFlush.map((s, bi) => (bi === bIdx ? { ...s, [prop]: value } : s));
+          return { ...p, [flushKey]: updatedFlush };
+        });
+        return {
+          ...entry,
+          evaluador: prev.evaluador || entry.evaluador,
+          fundo: prev.fundo || entry.fundo,
+          updatedAt: now,
+          plantas: nextPlants,
+        };
       });
       return { ...prev, seguimientoBasales: updated };
     });
@@ -2855,7 +2929,9 @@ export default function App() {
             onClearAllForNewDay={handleClearBasalesForNewDay}
             onDeleteEntry={handleDeleteBasalEntry}
             onUpdateEntryMeta={handleUpdateBasalMeta}
-            onUpdateEntryField={handleUpdateBasalField}
+            onAddPlantToEntry={handleAddPlantToBasalEntry}
+            onDeletePlantFromEntry={handleDeletePlantFromBasalEntry}
+            onUpdatePlantField={handleUpdateBasalPlantField}
             onUpdateShootValue={handleUpdateBasalShootValue}
             onSubmitAndNext={() => void handleSubmitAndNextBasal()}
             onResetCurrentToZero={handleResetCurrentBasalToZero}
