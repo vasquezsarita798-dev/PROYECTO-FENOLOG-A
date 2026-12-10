@@ -325,6 +325,7 @@ export async function saveStateToFirestore(
   state: AppState,
   dirtyValveIds?: string[],
   userId = 'default',
+  dirtyBasalIds?: string[],
 ): Promise<{
   ok: boolean;
   statusText: string;
@@ -339,34 +340,49 @@ export async function saveStateToFirestore(
     const {
       valves: _allValves,
       valvesById: _ignoredMap,
+      seguimientoBasales: _allBasales,
       basalesById: _ignoredBasalesMap,
-      ...metadataWithoutValves
+      ...metadataWithoutArrays
     } = cleanState;
     void _ignoredMap;
     void _ignoredBasalesMap;
 
     const isDedicatedUser = Boolean(userId && userId !== 'default');
-    const dirtySet =
-      !isDedicatedUser && dirtyValveIds && dirtyValveIds.length > 0
-        ? new Set(dirtyValveIds)
-        : null;
+    const isFullValveSync = dirtyValveIds === undefined;
+    const dirtyValveSet = isFullValveSync ? null : new Set(dirtyValveIds);
+
     const partialValvesById: Record<string, AppState['valves'][number]> = {};
     cleanState.valves.forEach((v) => {
-      if (!dirtySet || dirtySet.has(v.id)) {
+      if (!v || !v.id) return;
+      if (dirtyValveSet) {
+        if (dirtyValveSet.has(v.id)) {
+          partialValvesById[v.id] = v;
+        }
+      } else if ((v.updatedAt || 0) > 0 || Boolean(v.submittedAt)) {
         partialValvesById[v.id] = v;
       }
     });
+
+    const isFullBasalSync = dirtyBasalIds === undefined;
+    const dirtyBasalSet = isFullBasalSync ? null : new Set(dirtyBasalIds);
+
     const partialBasalesById: Record<string, NonNullable<AppState['seguimientoBasales']>[number]> =
       {};
-    (cleanState.seguimientoBasales || []).forEach((b) => {
-      if (b && b.id) {
+    (_allBasales || []).forEach((b) => {
+      if (!b || !b.id) return;
+      if (dirtyBasalSet) {
+        if (dirtyBasalSet.has(b.id)) {
+          partialBasalesById[b.id] = b;
+        }
+      } else if ((b.updatedAt || 0) > 0 || Boolean(b.submittedAt)) {
         partialBasalesById[b.id] = b;
       }
     });
 
     const payload: Record<string, unknown> = {
-      ...metadataWithoutValves,
+      ...metadataWithoutArrays,
       valves: _allValves,
+      seguimientoBasales: _allBasales || [],
       ultimaActualizacion: serverTimestamp(),
     };
     if (Object.keys(partialValvesById).length > 0) {
@@ -378,30 +394,36 @@ export async function saveStateToFirestore(
 
     const evalDocRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
     const updatePayload: Record<string, unknown> = {
-      ...metadataWithoutValves,
+      ...metadataWithoutArrays,
       ultimaActualizacion: serverTimestamp(),
     };
-    const canUseDotPaths =
-      Boolean(dirtySet) && Object.keys(partialValvesById).every((id) => !id.includes('.'));
 
-    if (!dirtySet) {
+    if (isFullValveSync) {
       updatePayload.valves = _allValves;
-      updatePayload.valvesById = partialValvesById;
-    } else if (canUseDotPaths) {
-      Object.entries(partialValvesById).forEach(([id, valve]) => {
-        updatePayload[`valvesById.${id}`] = valve;
-      });
-    } else if (Object.keys(partialValvesById).length > 0) {
-      updatePayload.valvesById = partialValvesById;
+    }
+    const canUseValveDotPaths = Object.keys(partialValvesById).every((id) => !id.includes('.'));
+    if (Object.keys(partialValvesById).length > 0) {
+      if (canUseValveDotPaths) {
+        Object.entries(partialValvesById).forEach(([id, valve]) => {
+          updatePayload[`valvesById.${id}`] = valve;
+        });
+      } else if (isFullValveSync) {
+        updatePayload.valvesById = partialValvesById;
+      }
     }
 
+    if (isFullBasalSync) {
+      updatePayload.seguimientoBasales = _allBasales || [];
+    }
     const canUseBasalDotPaths = Object.keys(partialBasalesById).every((id) => !id.includes('.'));
-    if (canUseBasalDotPaths && Object.keys(partialBasalesById).length > 0) {
-      Object.entries(partialBasalesById).forEach(([id, entry]) => {
-        updatePayload[`basalesById.${id}`] = entry;
-      });
-    } else if (Object.keys(partialBasalesById).length > 0) {
-      updatePayload.basalesById = partialBasalesById;
+    if (Object.keys(partialBasalesById).length > 0) {
+      if (canUseBasalDotPaths) {
+        Object.entries(partialBasalesById).forEach(([id, entry]) => {
+          updatePayload[`basalesById.${id}`] = entry;
+        });
+      } else if (isFullBasalSync) {
+        updatePayload.basalesById = partialBasalesById;
+      }
     }
 
     const writeEvalPromise = updateDoc(evalDocRef, updatePayload).catch(async (err: unknown) => {
@@ -414,6 +436,8 @@ export async function saveStateToFirestore(
     });
 
     const safeWeek = (cleanState.activeWeek || '').trim();
+    const shouldWriteHist =
+      Boolean(safeWeek) && (isFullValveSync || Object.keys(partialValvesById).length > 0);
     const histDocId = isDedicatedUser ? `${userId}__${safeWeek}` : safeWeek;
     const histPayload: Record<string, unknown> = {
       semana: safeWeek,
@@ -421,14 +445,14 @@ export async function saveStateToFirestore(
       fundo: cleanState.fundo || '',
       modulo: cleanState.modulo || '',
     };
-    if (!dirtySet) {
+    if (isFullValveSync) {
       histPayload.valves = _allValves;
     }
     if (Object.keys(partialValvesById).length > 0) {
       histPayload.valvesById = partialValvesById;
     }
 
-    const writeHistPromise = safeWeek
+    const writeHistPromise = shouldWriteHist
       ? setDoc(
           doc(collection(firestoreDb, 'evaluaciones_historicas'), histDocId),
           histPayload,

@@ -476,6 +476,8 @@ export default function App() {
   const lastLocalEditAtRef = useRef<number>(0);
   const dirtyValveIdsRef = useRef<Set<string>>(new Set());
   const fullValveSyncPendingRef = useRef<boolean>(false);
+  const dirtyBasalIdsRef = useRef<Set<string>>(new Set());
+  const fullBasalSyncPendingRef = useRef<boolean>(false);
   const prunedLegacyRemoteRef = useRef<boolean>(false);
   const activeUserRef = useRef<EvaluatorProfile | null>(activeUser);
   activeUserRef.current = activeUser;
@@ -560,7 +562,7 @@ export default function App() {
       prevBasales: BasalTrackingEntry[],
       remote: Partial<AppState>,
       prevDeletedIds: string[] = [],
-      protectedId?: string,
+      protectedIds: Set<string> = new Set(),
     ): { seguimientoBasales: BasalTrackingEntry[]; deletedBasalesIds: string[] } => {
       const mergedDeleted = Array.from(
         new Set([...prevDeletedIds, ...(remote.deletedBasalesIds || [])]),
@@ -596,12 +598,12 @@ export default function App() {
         }
         const localTime = lb.updatedAt || 0;
         const remoteTime = rb.updatedAt || 0;
-        if (protectedId === id && localTime >= remoteTime) {
+        if (protectedIds.has(id) && localTime >= remoteTime) {
           return;
         }
         if (remoteTime > localTime || (lb.updatedAt === undefined && rb.updatedAt !== undefined)) {
           mergedMap.set(id, rb);
-        } else if (remoteTime === 0 && localTime === 0 && protectedId !== id) {
+        } else if (remoteTime === 0 && localTime === 0 && !protectedIds.has(id)) {
           mergedMap.set(id, rb);
         }
       });
@@ -631,12 +633,17 @@ export default function App() {
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     saveTimeoutRef.current = setTimeout(async () => {
       saveTimeoutRef.current = null;
-      const useFull = fullValveSyncPendingRef.current;
-      const dirtyIds = useFull ? undefined : Array.from(dirtyValveIdsRef.current);
+      const useFullValves = fullValveSyncPendingRef.current;
+      const dirtyValves = useFullValves ? undefined : Array.from(dirtyValveIdsRef.current);
       fullValveSyncPendingRef.current = false;
       dirtyValveIdsRef.current.clear();
 
-      const res = await saveStateToFirestore(nextState, dirtyIds, userId);
+      const useFullBasals = fullBasalSyncPendingRef.current;
+      const dirtyBasals = useFullBasals ? undefined : Array.from(dirtyBasalIdsRef.current);
+      fullBasalSyncPendingRef.current = false;
+      dirtyBasalIdsRef.current.clear();
+
+      const res = await saveStateToFirestore(nextState, dirtyValves, userId, dirtyBasals);
       pendingLocalSaveRef.current = false;
       if (res.ok) {
         setFirestoreOnline(true);
@@ -649,7 +656,10 @@ export default function App() {
   }, []);
 
   const persistStateImmediately = useCallback(
-    async (nextState: AppState, forceFull = false) => {
+    async (
+      nextState: AppState,
+      forceFull: boolean | { fullValves?: boolean; fullBasals?: boolean } = false,
+    ) => {
       const userId = activeUserRef.current?.id || 'default';
       lastLocalEditAtRef.current = Date.now();
       pendingLocalSaveRef.current = true;
@@ -665,12 +675,20 @@ export default function App() {
         saveTimeoutRef.current = null;
       }
 
-      const useFull = forceFull || fullValveSyncPendingRef.current;
-      const dirtyIds = useFull ? undefined : Array.from(dirtyValveIdsRef.current);
+      const forceValves = typeof forceFull === 'boolean' ? forceFull : Boolean(forceFull.fullValves);
+      const forceBasals = typeof forceFull === 'boolean' ? forceFull : Boolean(forceFull.fullBasals);
+
+      const useFullValves = forceValves || fullValveSyncPendingRef.current;
+      const dirtyValves = useFullValves ? undefined : Array.from(dirtyValveIdsRef.current);
       fullValveSyncPendingRef.current = false;
       dirtyValveIdsRef.current.clear();
 
-      const res = await saveStateToFirestore(nextState, dirtyIds, userId);
+      const useFullBasals = forceBasals || fullBasalSyncPendingRef.current;
+      const dirtyBasals = useFullBasals ? undefined : Array.from(dirtyBasalIdsRef.current);
+      fullBasalSyncPendingRef.current = false;
+      dirtyBasalIdsRef.current.clear();
+
+      const res = await saveStateToFirestore(nextState, dirtyValves, userId, dirtyBasals);
       pendingLocalSaveRef.current = false;
       if (res.ok) {
         setFirestoreOnline(true);
@@ -786,12 +804,16 @@ export default function App() {
         activeValve.variedad = normalizeVarietyOption(remote.variedad);
       }
 
-      const currBasal = (prev.seguimientoBasales || [])[currentBasalIndexRef.current];
+      const protectedBasalIds = new Set<string>(dirtyBasalIdsRef.current);
+      if (recentlyEdited) {
+        const currBasal = (prev.seguimientoBasales || [])[currentBasalIndexRef.current];
+        if (currBasal) protectedBasalIds.add(currBasal.id);
+      }
       const { seguimientoBasales: mergedBasales, deletedBasalesIds } = mergeRemoteAndLocalBasales(
         prev.seguimientoBasales || [],
         remote,
         prev.deletedBasalesIds || [],
-        recentlyEdited && currBasal ? currBasal.id : undefined,
+        protectedBasalIds,
       );
 
       return {
@@ -1007,7 +1029,11 @@ export default function App() {
     const flushOnLeave = () => {
       if (
         activeUserRef.current &&
-        (saveTimeoutRef.current || dirtyValveIdsRef.current.size > 0 || fullValveSyncPendingRef.current)
+        (saveTimeoutRef.current ||
+          dirtyValveIdsRef.current.size > 0 ||
+          dirtyBasalIdsRef.current.size > 0 ||
+          fullValveSyncPendingRef.current ||
+          fullBasalSyncPendingRef.current)
       ) {
         void persistStateImmediately(latestStateRef.current);
       }
@@ -1351,7 +1377,7 @@ export default function App() {
           kpis: updatedKpis,
         };
         setAppState(nextState);
-        await persistStateImmediately(nextState, true);
+        await persistStateImmediately(nextState, { fullValves: true });
         notify(`Módulo ${normMod} eliminado del historial y gráficos.`);
       },
     });
@@ -1496,7 +1522,7 @@ export default function App() {
 
       setAppState(nextState);
       setCurrentValveIndex(nextIdx);
-      const res = await persistStateImmediately(nextState, true);
+      const res = await persistStateImmediately(nextState, false);
 
       if (res.ok || res.statusText === 'Modo Local') {
         const msg = `✓ Datos enviados: Válvula ${currValve.nombre} guardada (${res.statusText}). Ahora estás llenando la nueva Válvula ${nextValveNum} (espacios vacíos).`;
@@ -1562,7 +1588,7 @@ export default function App() {
           variedad,
         );
         newEntry.updatedAt = Date.now();
-        fullValveSyncPendingRef.current = true;
+        dirtyBasalIdsRef.current.add(newEntry.id);
         const nextIdx = list.length;
         updateStateAndPersist((prev) => ({
           ...prev,
@@ -1586,7 +1612,8 @@ export default function App() {
       title: 'Eliminar Seguimiento Basales',
       message: `¿Estás seguro de eliminar el Seguimiento Basales de la Válvula ${target.valvula}?`,
       onConfirm: () => {
-        fullValveSyncPendingRef.current = true;
+        fullBasalSyncPendingRef.current = true;
+        dirtyBasalIdsRef.current.delete(target.id);
         const nextIdx =
           currentBasalIndex >= list.length - 1
             ? Math.max(0, list.length - 2)
@@ -1608,6 +1635,8 @@ export default function App() {
     field: 'modulo' | 'turno' | 'valvula' | 'variedad',
     value: string,
   ) => {
+    const target = (latestStateRef.current.seguimientoBasales || [])[idx];
+    if (target) dirtyBasalIdsRef.current.add(target.id);
     const now = Date.now();
     updateStateAndPersist((prev) => {
       const list = prev.seguimientoBasales || [];
@@ -1632,6 +1661,8 @@ export default function App() {
   };
 
   const handleAddPlantToBasalEntry = (idx: number) => {
+    const target = (latestStateRef.current.seguimientoBasales || [])[idx];
+    if (target) dirtyBasalIdsRef.current.add(target.id);
     const now = Date.now();
     updateStateAndPersist((prev) => {
       const list = prev.seguimientoBasales || [];
@@ -1663,6 +1694,7 @@ export default function App() {
       title: 'Eliminar Planta de Seguimiento Basales',
       message: `¿Eliminar ${plants[pIdx]?.nombre || `Planta ${pIdx + 1}`} de la Válvula ${target.valvula}?`,
       onConfirm: () => {
+        dirtyBasalIdsRef.current.add(target.id);
         const now = Date.now();
         updateStateAndPersist((prev) => {
           const currList = prev.seguimientoBasales || [];
@@ -1687,6 +1719,8 @@ export default function App() {
     field: K,
     value: PlantData[K],
   ) => {
+    const target = (latestStateRef.current.seguimientoBasales || [])[idx];
+    if (target) dirtyBasalIdsRef.current.add(target.id);
     const now = Date.now();
     updateStateAndPersist((prev) => {
       const list = prev.seguimientoBasales || [];
@@ -1714,6 +1748,8 @@ export default function App() {
     prop: 'longitud' | 'diametro',
     value: NumericInput,
   ) => {
+    const target = (latestStateRef.current.seguimientoBasales || [])[idx];
+    if (target) dirtyBasalIdsRef.current.add(target.id);
     const now = Date.now();
     updateStateAndPersist((prev) => {
       const list = prev.seguimientoBasales || [];
@@ -1748,6 +1784,7 @@ export default function App() {
       title: 'Vaciar Ficha de Seguimiento Basales',
       message: `¿Deseas dejar vacíos los 3 flujos y campos de Seguimiento Basales de la Válvula ${target.valvula}?`,
       onConfirm: () => {
+        dirtyBasalIdsRef.current.add(target.id);
         const now = Date.now();
         updateStateAndPersist((prev) => ({
           ...prev,
@@ -1798,7 +1835,8 @@ export default function App() {
             ...(prev.seguimientoBasales || []).map((b) => b.id),
           ]),
         );
-        fullValveSyncPendingRef.current = true;
+        dirtyBasalIdsRef.current.clear();
+        fullBasalSyncPendingRef.current = true;
         const nextState: AppState = {
           ...prev,
           seguimientoBasales: [fresh],
@@ -1808,7 +1846,7 @@ export default function App() {
         setCurrentBasalIndex(0);
         setSelectedBasalModuleFilter('ALL');
         setLastBasalSubmissionNotice(null);
-        await persistStateImmediately(nextState, true);
+        await persistStateImmediately(nextState, { fullBasals: true });
         notify('Seguimiento Basales limpiado para iniciar una nueva jornada.');
       },
     });
@@ -1866,6 +1904,9 @@ export default function App() {
       );
       nextEntry.updatedAt = nowMs;
 
+      dirtyBasalIdsRef.current.add(currEntry.id);
+      dirtyBasalIdsRef.current.add(nextEntry.id);
+
       const nextList = [...updatedExisting, nextEntry];
       const nextIdx = nextList.length - 1;
       const nextState: AppState = {
@@ -1875,7 +1916,7 @@ export default function App() {
 
       setAppState(nextState);
       setCurrentBasalIndex(nextIdx);
-      const res = await persistStateImmediately(nextState, true);
+      const res = await persistStateImmediately(nextState, false);
 
       if (res.ok || res.statusText === 'Modo Local') {
         const msg = `✓ Seguimiento Basales enviado: Válvula ${currEntry.valvula} guardada (${res.statusText}). Nueva ficha Válvula ${nextValveNum} lista.`;
@@ -2152,7 +2193,7 @@ export default function App() {
         setCurrentValveIndex(0);
         setSelectedModuleFilter('ALL');
         setLastSubmissionNotice(null);
-        await persistStateImmediately(nextState, true);
+        await persistStateImmediately(nextState, { fullValves: true });
         notify('Lista limpiada para nueva jornada. El Excel ahora solo registrará lo que ingreses.');
       },
     });
@@ -2394,9 +2435,13 @@ export default function App() {
   const handleSwitchUser = async (user: EvaluatorProfile) => {
     if (
       activeUserRef.current &&
-      (saveTimeoutRef.current || dirtyValveIdsRef.current.size > 0 || fullValveSyncPendingRef.current)
+      (saveTimeoutRef.current ||
+        dirtyValveIdsRef.current.size > 0 ||
+        dirtyBasalIdsRef.current.size > 0 ||
+        fullValveSyncPendingRef.current ||
+        fullBasalSyncPendingRef.current)
     ) {
-      await persistStateImmediately(latestStateRef.current, true);
+      await persistStateImmediately(latestStateRef.current, false);
     }
 
     try {
@@ -2407,6 +2452,8 @@ export default function App() {
 
     dirtyValveIdsRef.current.clear();
     fullValveSyncPendingRef.current = false;
+    dirtyBasalIdsRef.current.clear();
+    fullBasalSyncPendingRef.current = false;
     prunedLegacyRemoteRef.current = false;
     pendingLocalSaveRef.current = false;
     if (saveTimeoutRef.current) {
@@ -2525,9 +2572,11 @@ export default function App() {
       if (
         saveTimeoutRef.current ||
         dirtyValveIdsRef.current.size > 0 ||
-        fullValveSyncPendingRef.current
+        dirtyBasalIdsRef.current.size > 0 ||
+        fullValveSyncPendingRef.current ||
+        fullBasalSyncPendingRef.current
       ) {
-        await persistStateImmediately(stateForExport, true);
+        await persistStateImmediately(stateForExport, false);
       }
 
       if (hasConfiguredFirebaseKey()) {
@@ -2539,7 +2588,7 @@ export default function App() {
             ),
           ]);
           if (remoteRes.exists && 'data' in remoteRes && remoteRes.data) {
-            stateForExport = buildMergedState(stateForExport, remoteRes.data, false);
+            stateForExport = buildMergedState(stateForExport, remoteRes.data, true);
             setAppState(stateForExport);
             try {
               localStorage.setItem(getStateStorageKey(userId), JSON.stringify(stateForExport));
@@ -2589,9 +2638,11 @@ export default function App() {
       if (
         saveTimeoutRef.current ||
         dirtyValveIdsRef.current.size > 0 ||
-        fullValveSyncPendingRef.current
+        dirtyBasalIdsRef.current.size > 0 ||
+        fullValveSyncPendingRef.current ||
+        fullBasalSyncPendingRef.current
       ) {
-        await persistStateImmediately(currentLive, true);
+        await persistStateImmediately(currentLive, false);
       }
 
       notify('Reuniendo datos de todas las evaluadoras desde la nube...');
@@ -2599,7 +2650,13 @@ export default function App() {
       const workspaceMap = new Map<string, { user: EvaluatorProfile; state: Partial<AppState> }>();
       remoteWorkspaces.forEach((ws) => workspaceMap.set(ws.user.id, ws));
       if (activeUserRef.current) {
-        workspaceMap.set(currentUserId, { user: activeUserRef.current, state: currentLive });
+        const existingRemote = workspaceMap.get(currentUserId);
+        workspaceMap.set(currentUserId, {
+          user: activeUserRef.current,
+          state: existingRemote
+            ? buildMergedState(currentLive, existingRemote.state, true)
+            : currentLive,
+        });
       }
 
       const allValvesMap = new Map<string, ValveData>();
