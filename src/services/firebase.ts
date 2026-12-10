@@ -339,9 +339,11 @@ export async function saveStateToFirestore(
     const {
       valves: _allValves,
       valvesById: _ignoredMap,
+      basalesById: _ignoredBasalesMap,
       ...metadataWithoutValves
     } = cleanState;
     void _ignoredMap;
+    void _ignoredBasalesMap;
 
     const isDedicatedUser = Boolean(userId && userId !== 'default');
     const dirtySet =
@@ -354,6 +356,13 @@ export async function saveStateToFirestore(
         partialValvesById[v.id] = v;
       }
     });
+    const partialBasalesById: Record<string, NonNullable<AppState['seguimientoBasales']>[number]> =
+      {};
+    (cleanState.seguimientoBasales || []).forEach((b) => {
+      if (b && b.id) {
+        partialBasalesById[b.id] = b;
+      }
+    });
 
     const payload: Record<string, unknown> = {
       ...metadataWithoutValves,
@@ -362,6 +371,9 @@ export async function saveStateToFirestore(
     };
     if (Object.keys(partialValvesById).length > 0) {
       payload.valvesById = partialValvesById;
+    }
+    if (Object.keys(partialBasalesById).length > 0) {
+      payload.basalesById = partialBasalesById;
     }
 
     const evalDocRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
@@ -381,6 +393,15 @@ export async function saveStateToFirestore(
       });
     } else if (Object.keys(partialValvesById).length > 0) {
       updatePayload.valvesById = partialValvesById;
+    }
+
+    const canUseBasalDotPaths = Object.keys(partialBasalesById).every((id) => !id.includes('.'));
+    if (canUseBasalDotPaths && Object.keys(partialBasalesById).length > 0) {
+      Object.entries(partialBasalesById).forEach(([id, entry]) => {
+        updatePayload[`basalesById.${id}`] = entry;
+      });
+    } else if (Object.keys(partialBasalesById).length > 0) {
+      updatePayload.basalesById = partialBasalesById;
     }
 
     const writeEvalPromise = updateDoc(evalDocRef, updatePayload).catch(async (err: unknown) => {

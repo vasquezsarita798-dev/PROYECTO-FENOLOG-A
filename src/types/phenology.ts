@@ -269,6 +269,7 @@ export interface AppState {
   valvesById?: Record<string, ValveData>;
   deletedValveIds?: string[];
   seguimientoBasales?: BasalTrackingEntry[];
+  basalesById?: Record<string, BasalTrackingEntry>;
   deletedBasalesIds?: string[];
   weeklyModuleData: WeeklyModuleData;
   weeklyTurnoData?: WeeklyTurnoData;

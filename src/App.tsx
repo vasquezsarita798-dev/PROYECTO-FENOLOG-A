@@ -567,6 +567,20 @@ export default function App() {
       );
       const deletedSet = new Set(mergedDeleted);
 
+      const remoteBasalesMap = new Map<string, BasalTrackingEntry>();
+      (remote.seguimientoBasales || []).forEach((rb) => {
+        if (rb && rb.id && !deletedSet.has(rb.id)) {
+          remoteBasalesMap.set(rb.id, rb);
+        }
+      });
+      Object.entries(remote.basalesById || {}).forEach(([id, rb]) => {
+        if (!rb || deletedSet.has(id)) return;
+        const existing = remoteBasalesMap.get(id);
+        if (!existing || (rb.updatedAt || 0) >= (existing.updatedAt || 0)) {
+          remoteBasalesMap.set(id, rb);
+        }
+      });
+
       const mergedMap = new Map<string, BasalTrackingEntry>();
       (prevBasales || []).forEach((b) => {
         if (b && b.id && !deletedSet.has(b.id)) {
@@ -574,22 +588,21 @@ export default function App() {
         }
       });
 
-      (remote.seguimientoBasales || []).forEach((rb) => {
-        if (!rb || !rb.id || deletedSet.has(rb.id)) return;
-        const lb = mergedMap.get(rb.id);
+      remoteBasalesMap.forEach((rb, id) => {
+        const lb = mergedMap.get(id);
         if (!lb) {
-          mergedMap.set(rb.id, rb);
+          mergedMap.set(id, rb);
           return;
         }
         const localTime = lb.updatedAt || 0;
         const remoteTime = rb.updatedAt || 0;
-        if (protectedId === rb.id && localTime >= remoteTime) {
+        if (protectedId === id && localTime >= remoteTime) {
           return;
         }
         if (remoteTime > localTime || (lb.updatedAt === undefined && rb.updatedAt !== undefined)) {
-          mergedMap.set(rb.id, rb);
-        } else if (remoteTime === 0 && localTime === 0 && protectedId !== rb.id) {
-          mergedMap.set(rb.id, rb);
+          mergedMap.set(id, rb);
+        } else if (remoteTime === 0 && localTime === 0 && protectedId !== id) {
+          mergedMap.set(id, rb);
         }
       });
 
@@ -883,7 +896,22 @@ export default function App() {
         const normalized = normalizeValvesList(Array.from(rawMap.values()), masterCatalogRef.current);
         const withData = filterValvesWithInputData(normalized);
         const plantsCount = withData.reduce((acc, item) => acc + item.plants.length, 0);
-        const basalesCount = (state.seguimientoBasales || []).filter(hasBasalEntryInputData).length;
+        const basalDeleted = new Set(state.deletedBasalesIds || []);
+        const rawBasalMap = new Map<string, BasalTrackingEntry>();
+        (state.seguimientoBasales || []).forEach((b) => {
+          if (b && b.id && !basalDeleted.has(b.id)) rawBasalMap.set(b.id, b);
+        });
+        Object.entries(state.basalesById || {}).forEach(([id, b]) => {
+          if (!b || basalDeleted.has(id)) return;
+          const prevB = rawBasalMap.get(id);
+          if (!prevB || (b.updatedAt || 0) >= (prevB.updatedAt || 0)) {
+            rawBasalMap.set(id, b);
+          }
+        });
+        const basalesCount = normalizeBasalesList(
+          Array.from(rawBasalMap.values()),
+          masterCatalogRef.current,
+        ).filter(hasBasalEntryInputData).length;
         const lastSub = withData
           .map((item) => item.valve.submittedAt || '')
           .filter(Boolean)
@@ -2613,7 +2641,19 @@ export default function App() {
           allValvesMap.set(uniqueKey, stampedValve);
         });
 
-        const wsBasales = normalizeBasalesList(state.seguimientoBasales || [], masterCatalog);
+        const basalDeleted = new Set(state.deletedBasalesIds || []);
+        const rawBasalMap = new Map<string, BasalTrackingEntry>();
+        (state.seguimientoBasales || []).forEach((b) => {
+          if (b && b.id && !basalDeleted.has(b.id)) rawBasalMap.set(b.id, b);
+        });
+        Object.entries(state.basalesById || {}).forEach(([id, b]) => {
+          if (!b || basalDeleted.has(id)) return;
+          const prevB = rawBasalMap.get(id);
+          if (!prevB || (b.updatedAt || 0) >= (prevB.updatedAt || 0)) {
+            rawBasalMap.set(id, b);
+          }
+        });
+        const wsBasales = normalizeBasalesList(Array.from(rawBasalMap.values()), masterCatalog);
         wsBasales.filter(hasBasalEntryInputData).forEach((b) => {
           const stampedBasal: BasalTrackingEntry = {
             ...b,
