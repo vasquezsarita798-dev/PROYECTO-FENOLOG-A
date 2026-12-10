@@ -280,8 +280,10 @@ export function subscribeToEvaluationDoc(
         if (snap.exists()) {
           if (!snap.metadata.hasPendingWrites) {
             onData(snap.data() as Partial<AppState>);
+            onStatus(true, snap.metadata.fromCache ? 'Sincronizando con nube...' : 'Sincronizado');
+          } else {
+            onStatus(true, 'Sincronizando cambios locales...');
           }
-          onStatus(true, 'Sincronizado');
         } else if (snap.metadata.fromCache) {
           // Local IndexedDB cache hasn't fetched this doc yet; verify against server before initializing
           void getDocFromServer(docRef)
@@ -495,33 +497,129 @@ export async function saveStateToFirestore(
   }
 }
 
+function unwrapFirestoreRestValue(val: unknown): unknown {
+  if (!val || typeof val !== 'object') return null;
+  const obj = val as Record<string, unknown>;
+  if ('stringValue' in obj) return obj.stringValue;
+  if ('integerValue' in obj) return Number(obj.integerValue);
+  if ('doubleValue' in obj) return Number(obj.doubleValue);
+  if ('booleanValue' in obj) return Boolean(obj.booleanValue);
+  if ('nullValue' in obj) return null;
+  if ('timestampValue' in obj) return obj.timestampValue;
+  if ('arrayValue' in obj) {
+    const arr = obj.arrayValue as { values?: unknown[] } | undefined;
+    return (arr?.values || []).map(unwrapFirestoreRestValue);
+  }
+  if ('mapValue' in obj) {
+    const map = obj.mapValue as { fields?: Record<string, unknown> } | undefined;
+    const out: Record<string, unknown> = {};
+    Object.entries(map?.fields || {}).forEach(([k, v]) => {
+      out[k] = unwrapFirestoreRestValue(v);
+    });
+    return out;
+  }
+  return val;
+}
+
+async function fetchEvaluationDocViaRest(
+  docId: string,
+): Promise<{ exists: boolean; data?: Partial<AppState>; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const apiKey = encodeURIComponent(getActiveFirebaseApiKey());
+    const url = `https://firestore.googleapis.com/v1/projects/${DEFAULT_FIREBASE_CONFIG.projectId}/databases/(default)/documents/evaluaciones/${encodeURIComponent(docId)}?key=${apiKey}`;
+    const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+    if (res.status === 404) {
+      return { exists: false };
+    }
+    if (!res.ok) {
+      return { exists: false, error: `HTTP ${res.status}` };
+    }
+    const json = (await res.json()) as { fields?: Record<string, unknown> };
+    if (!json.fields) {
+      return { exists: false };
+    }
+    const out: Record<string, unknown> = {};
+    Object.entries(json.fields).forEach(([k, v]) => {
+      out[k] = unwrapFirestoreRestValue(v);
+    });
+    return { exists: true, data: out as Partial<AppState> };
+  } catch (e: unknown) {
+    return {
+      exists: false,
+      error: e instanceof Error ? e.message : 'Error de red al consultar Firestore',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function reloadStateFromFirestore(userId = 'default'): Promise<{
   exists: boolean;
   data?: Partial<AppState>;
   error?: string;
 }> {
-  if (!firestoreDb) {
-    return { exists: false, error: 'Firestore no está inicializado.' };
+  const docId = getEvaluationDocId(userId);
+  const restRes = await fetchEvaluationDocViaRest(docId);
+  if (restRes.exists || !restRes.error) {
+    return restRes;
   }
-  try {
-    const docRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
-    const snap = await getDocServerFirst(docRef);
-    if (snap.exists()) {
-      return { exists: true, data: snap.data() as Partial<AppState> };
+
+  if (firestoreDb) {
+    try {
+      const docRef = doc(firestoreDb, 'evaluaciones', docId);
+      const snap = await getDocServerFirst(docRef);
+      if (snap.exists()) {
+        return { exists: true, data: snap.data() as Partial<AppState> };
+      }
+      return { exists: false };
+    } catch {
+      // ignore fallback error
     }
-    return { exists: false };
-  } catch (e: unknown) {
-    return {
-      exists: false,
-      error: e instanceof Error ? e.message : 'Error desconocido al consultar Firestore',
-    };
+  }
+
+  return restRes;
+}
+
+async function fetchAllEvaluationsViaRest(): Promise<Map<string, Partial<AppState>> | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const apiKey = encodeURIComponent(getActiveFirebaseApiKey());
+    const result = new Map<string, Partial<AppState>>();
+    let pageToken = '';
+    do {
+      const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const url = `https://firestore.googleapis.com/v1/projects/${DEFAULT_FIREBASE_CONFIG.projectId}/databases/(default)/documents/evaluaciones?pageSize=100${tokenParam}&key=${apiKey}`;
+      const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        documents?: { name: string; fields?: Record<string, unknown> }[];
+        nextPageToken?: string;
+      };
+      (json.documents || []).forEach((docItem) => {
+        const docId = docItem.name.split('/').pop() || '';
+        if (!docId || !docItem.fields) return;
+        const out: Record<string, unknown> = {};
+        Object.entries(docItem.fields).forEach(([k, v]) => {
+          out[k] = unwrapFirestoreRestValue(v);
+        });
+        result.set(docId, out as Partial<AppState>);
+      });
+      pageToken = json.nextPageToken || '';
+    } while (pageToken);
+    return result;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 export async function fetchAllEvaluatorsWorkspaces(): Promise<
   { user: EvaluatorProfile; state: Partial<AppState> }[]
 > {
-  if (!firestoreDb) return [];
   try {
     const users = await fetchRegisteredEvaluators();
     const userById = new Map<string, EvaluatorProfile>();
@@ -530,44 +628,45 @@ export async function fetchAllEvaluatorsWorkspaces(): Promise<
 
     const byDocUserId = new Map<string, { user: EvaluatorProfile; state: Partial<AppState> }>();
 
-    // Scan the entire `evaluaciones` collection server-first so no evaluator doc is ever missed
-    try {
-      const colSnap = await getDocsServerFirst(collection(firestoreDb, 'evaluaciones'));
-      colSnap.forEach((docSnap) => {
-        if (docSnap.id === 'reiter_fenologia__usuarios') return;
-        const isDefault = docSnap.id === 'reiter_fenologia';
-        const isUserDoc = docSnap.id.startsWith('reiter_fenologia__u_');
-        if (!isDefault && !isUserDoc) return;
+    const registerDoc = (docId: string, state: Partial<AppState>) => {
+      if (docId === 'reiter_fenologia__usuarios') return;
+      const isDefault = docId === 'reiter_fenologia';
+      const isUserDoc = docId.startsWith('reiter_fenologia__u_');
+      if (!isDefault && !isUserDoc) return;
 
-        const uid = isDefault ? 'default' : docSnap.id.replace('reiter_fenologia__', '');
-        const state = docSnap.data() as Partial<AppState>;
-        const known = userById.get(uid);
-        const profile: EvaluatorProfile = known || {
-          id: uid,
-          name:
-            (state.evaluador && state.evaluador.trim()) ||
-            uid.replace(/^u_/, '').replace(/_/g, ' '),
-        };
-        byDocUserId.set(uid, { user: profile, state });
-      });
-    } catch {
-      // Fallback to targeted doc lookups if collection listing fails
+      const uid = isDefault ? 'default' : docId.replace('reiter_fenologia__', '');
+      const known = userById.get(uid);
+      const profile: EvaluatorProfile = known || {
+        id: uid,
+        name:
+          (state.evaluador && state.evaluador.trim()) ||
+          uid.replace(/^u_/, '').replace(/_/g, ' '),
+      };
+      byDocUserId.set(uid, { user: profile, state });
+    };
+
+    const restDocs = await fetchAllEvaluationsViaRest();
+    if (restDocs && restDocs.size > 0) {
+      restDocs.forEach((state, docId) => registerDoc(docId, state));
+    } else if (firestoreDb) {
+      try {
+        const colSnap = await getDocsServerFirst(collection(firestoreDb, 'evaluaciones'));
+        colSnap.forEach((docSnap) => {
+          registerDoc(docSnap.id, docSnap.data() as Partial<AppState>);
+        });
+      } catch {
+        // Fallback to targeted doc lookups below
+      }
     }
 
-    // Ensure every registered user not found via scan (e.g., offline fallback) is still checked
+    // Ensure every registered user not found via scan is still checked directly
     const missingTargets = Array.from(userById.values()).filter((u) => !byDocUserId.has(u.id));
     if (missingTargets.length > 0) {
       await Promise.all(
         missingTargets.map(async (u) => {
-          try {
-            const snap = await getDocServerFirst(
-              doc(firestoreDb!, 'evaluaciones', getEvaluationDocId(u.id)),
-            );
-            if (snap.exists()) {
-              byDocUserId.set(u.id, { user: u, state: snap.data() as Partial<AppState> });
-            }
-          } catch {
-            // ignore missing/unreachable doc
+          const res = await reloadStateFromFirestore(u.id);
+          if (res.exists && res.data) {
+            byDocUserId.set(u.id, { user: u, state: res.data });
           }
         }),
       );

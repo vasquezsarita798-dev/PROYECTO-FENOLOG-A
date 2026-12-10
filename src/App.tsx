@@ -479,6 +479,7 @@ export default function App() {
   const dirtyBasalIdsRef = useRef<Set<string>>(new Set());
   const fullBasalSyncPendingRef = useRef<boolean>(false);
   const prunedLegacyRemoteRef = useRef<boolean>(false);
+  const healedBasalesRemoteRef = useRef<boolean>(false);
   const activeUserRef = useRef<EvaluatorProfile | null>(activeUser);
   activeUserRef.current = activeUser;
   const latestStateRef = useRef<AppState>(appState);
@@ -880,6 +881,13 @@ export default function App() {
         Object.values(remote.valvesById || {}).some(
           (v) => v && legacyModSet.has(normalizeModuleNumber(v.modulo)),
         );
+      const remoteBasalesArrIds = new Set(
+        (remote.seguimientoBasales || []).map((b) => b?.id).filter(Boolean),
+      );
+      const remoteDeletedBasales = new Set(remote.deletedBasalesIds || []);
+      const needsBasalesArrayHeal = Object.values(remote.basalesById || {}).some(
+        (b) => b && b.id && !remoteDeletedBasales.has(b.id) && !remoteBasalesArrIds.has(b.id) && hasBasalEntryInputData(b),
+      );
       setAppState((prev) => {
         const merged = buildMergedState(prev, remote, force);
         try {
@@ -890,8 +898,13 @@ export default function App() {
         if ((remoteCheck.changed || remoteHasLegacyValves) && !prunedLegacyRemoteRef.current) {
           prunedLegacyRemoteRef.current = true;
           setTimeout(() => {
-            void saveStateToFirestore(merged, undefined, userId);
+            void saveStateToFirestore(merged, undefined, userId, undefined);
           }, 300);
+        } else if (needsBasalesArrayHeal && !healedBasalesRemoteRef.current) {
+          healedBasalesRemoteRef.current = true;
+          setTimeout(() => {
+            void saveStateToFirestore(merged, [], userId, undefined);
+          }, 400);
         }
         return merged;
       });
@@ -956,7 +969,7 @@ export default function App() {
     }
   }, []);
 
-  // Initialize Firestore, load evaluator registry, subscribe to active user's doc, and flush on leave
+  // Startup: initialize Firestore, load evaluator list, workspace summaries, and historical weeks once
   useEffect(() => {
     const init = initFirestoreClient();
     setFirestoreOnline(init.online);
@@ -969,26 +982,6 @@ export default function App() {
     });
     if (init.db) {
       void refreshCloudSummaries();
-    }
-
-    const userId = activeUser?.id;
-    const unsubscribe = userId
-      ? subscribeToEvaluationDoc(
-          (data) => {
-            applyRemoteState(data);
-          },
-          () => {
-            void saveStateToFirestore(latestStateRef.current, undefined, userId);
-          },
-          (online, text) => {
-            setFirestoreOnline(online);
-            setFirestoreStatusText(text);
-          },
-          userId,
-        )
-      : null;
-
-    if (init.db) {
       void loadHistoricalWeeksFromFirestore(
         masterCatalogRef.current,
         latestStateRef.current.fundo,
@@ -1025,6 +1018,49 @@ export default function App() {
         }
       });
     }
+  }, [refreshCloudSummaries]);
+
+  // Subscribe to active user's document, immediately pull latest server/REST copy, and flush on leave
+  useEffect(() => {
+    const init = initFirestoreClient();
+    const userId = activeUser?.id;
+    let cancelled = false;
+
+    if (userId && init.db) {
+      setFirestoreStatusText('Cargando datos de la nube...');
+      void reloadStateFromFirestore(userId).then((res) => {
+        if (cancelled || activeUserRef.current?.id !== userId) return;
+        if (res.exists && res.data) {
+          applyRemoteState(res.data, true);
+          setFirestoreOnline(true);
+          setFirestoreStatusText('Sincronizado');
+        } else if (res.error) {
+          setFirestoreOnline(false);
+          setFirestoreStatusText('Error al cargar nube');
+          notify(`No se pudo cargar datos de ${activeUser?.name || userId}: ${res.error}`);
+        }
+      });
+    }
+
+    const unsubscribe = userId
+      ? subscribeToEvaluationDoc(
+          (data) => {
+            if (!cancelled) applyRemoteState(data);
+          },
+          () => {
+            if (!cancelled) {
+              void saveStateToFirestore(latestStateRef.current, undefined, userId, undefined);
+            }
+          },
+          (online, text) => {
+            if (!cancelled) {
+              setFirestoreOnline(online);
+              setFirestoreStatusText(text);
+            }
+          },
+          userId,
+        )
+      : null;
 
     const flushOnLeave = () => {
       if (
@@ -1048,13 +1084,14 @@ export default function App() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      cancelled = true;
       window.removeEventListener('pagehide', flushOnLeave);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (unsubscribe) unsubscribe();
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     };
-  }, [activeUser?.id, applyRemoteState, persistStateImmediately, refreshCloudSummaries]);
+  }, [activeUser?.id, activeUser?.name, applyRemoteState, notify, persistStateImmediately]);
 
   const updateStateAndPersist = useCallback(
     (updater: (prev: AppState) => AppState, recalculate = false) => {
@@ -2455,6 +2492,7 @@ export default function App() {
     dirtyBasalIdsRef.current.clear();
     fullBasalSyncPendingRef.current = false;
     prunedLegacyRemoteRef.current = false;
+    healedBasalesRemoteRef.current = false;
     pendingLocalSaveRef.current = false;
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
@@ -2471,14 +2509,7 @@ export default function App() {
     setLastSubmissionNotice(null);
     setLastBasalSubmissionNotice(null);
     setModalUserOpen(false);
-    notify(`Cambiado al usuario independiente: ${user.name}`);
-
-    // Immediately pull live server data for this user so another device's submissions appear right away
-    void reloadStateFromFirestore(user.id).then((res) => {
-      if (res.exists && res.data && activeUserRef.current?.id === user.id) {
-        applyRemoteState(res.data, true);
-      }
-    });
+    notify(`Cargando espacio de: ${user.name}...`);
   };
 
   const handleCreateAndSelectUser = async (name: string) => {
@@ -2584,7 +2615,7 @@ export default function App() {
           const remoteRes = await Promise.race([
             reloadStateFromFirestore(userId),
             new Promise<{ exists: false }>((resolve) =>
-              setTimeout(() => resolve({ exists: false }), 2500),
+              setTimeout(() => resolve({ exists: false }), 8000),
             ),
           ]);
           if (remoteRes.exists && 'data' in remoteRes && remoteRes.data) {
