@@ -330,6 +330,7 @@ export async function saveStateToFirestore(
   dirtyBasalIds?: string[],
 ): Promise<{
   ok: boolean;
+  queued?: boolean;
   statusText: string;
   errorMessage?: string;
 }> {
@@ -394,7 +395,8 @@ export async function saveStateToFirestore(
       payload.basalesById = partialBasalesById;
     }
 
-    const evalDocRef = doc(firestoreDb, 'evaluaciones', getEvaluationDocId(userId));
+    const evalDocId = getEvaluationDocId(userId);
+    const evalDocRef = doc(firestoreDb, 'evaluaciones', evalDocId);
     const updatePayload: Record<string, unknown> = {
       ...metadataWithoutArrays,
       ultimaActualizacion: serverTimestamp(),
@@ -462,38 +464,206 @@ export async function saveStateToFirestore(
         )
       : Promise.resolve();
 
-    // Wait up to 6s so weak mobile signal does not leave the UI stuck in "Enviando..."
-    // (Firestore's persistentLocalCache still queues and syncs the write in the background).
+    const tryRestPatchFallback = async (): Promise<boolean> => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return false;
+      }
+      const restEvalFields: Record<string, unknown> = {
+        ...metadataWithoutArrays,
+        ultimaActualizacion: new Date(),
+      };
+      if (isFullValveSync) {
+        restEvalFields.valves = _allValves;
+      }
+      if (Object.keys(partialValvesById).length > 0) {
+        if (canUseValveDotPaths) {
+          Object.entries(partialValvesById).forEach(([id, valve]) => {
+            restEvalFields[`valvesById.${id}`] = valve;
+          });
+        } else if (isFullValveSync) {
+          restEvalFields.valvesById = partialValvesById;
+        }
+      }
+      if (isFullBasalSync) {
+        restEvalFields.seguimientoBasales = _allBasales || [];
+      }
+      if (Object.keys(partialBasalesById).length > 0) {
+        if (canUseBasalDotPaths) {
+          Object.entries(partialBasalesById).forEach(([id, entry]) => {
+            restEvalFields[`basalesById.${id}`] = entry;
+          });
+        } else if (isFullBasalSync) {
+          restEvalFields.basalesById = partialBasalesById;
+        }
+      }
+
+      const evalRestOk = await patchFirestoreDocViaRest('evaluaciones', evalDocId, restEvalFields);
+      if (!evalRestOk) return false;
+
+      if (shouldWriteHist) {
+        const restHistFields: Record<string, unknown> = {
+          semana: safeWeek,
+          fecha: histPayload.fecha,
+          fundo: cleanState.fundo || '',
+          modulo: cleanState.modulo || '',
+        };
+        if (isFullValveSync) {
+          restHistFields.valves = _allValves;
+        }
+        if (canUseValveDotPaths) {
+          Object.entries(partialValvesById).forEach(([id, valve]) => {
+            restHistFields[`valvesById.${id}`] = valve;
+          });
+        } else if (Object.keys(partialValvesById).length > 0 && isFullValveSync) {
+          restHistFields.valvesById = partialValvesById;
+        }
+        await patchFirestoreDocViaRest('evaluaciones_historicas', histDocId, restHistFields);
+      }
+      return true;
+    };
+
+    // Wait up to 5s for SDK WebChannel; if it stalls on shaky mobile signal, fall back to direct REST PATCH
     const timeoutMarker = Symbol('timeout');
+    let sdkError: unknown = null;
     const result = await Promise.race([
-      Promise.all([writeEvalPromise, writeHistPromise]).then(() => 'ok' as const),
+      Promise.all([writeEvalPromise, writeHistPromise])
+        .then(() => 'ok' as const)
+        .catch((err) => {
+          sdkError = err;
+          return 'sdk-error' as const;
+        }),
       new Promise<typeof timeoutMarker>((resolve) =>
-        setTimeout(() => resolve(timeoutMarker), 6000),
+        setTimeout(() => resolve(timeoutMarker), 5000),
       ),
     ]);
 
-    if (result === timeoutMarker) {
+    if (result === 'ok') {
+      return { ok: true, queued: false, statusText: 'Sincronizado' };
+    }
+
+    const sdkCode = (sdkError as { code?: string } | null)?.code;
+    if (
+      result === timeoutMarker ||
+      sdkCode === 'unavailable' ||
+      sdkCode === 'deadline-exceeded' ||
+      sdkCode === 'aborted' ||
+      sdkCode === 'unknown'
+    ) {
+      const restOk = await tryRestPatchFallback();
+      if (restOk) {
+        return { ok: true, queued: false, statusText: 'Sincronizado' };
+      }
       return {
-        ok: true,
-        statusText: 'En cola (se sincronizará al mejorar la señal)',
+        ok: false,
+        queued: true,
+        statusText: 'Sin señal: guardado en celular (pendiente de subir)',
       };
     }
 
-    return { ok: true, statusText: 'Sincronizado' };
+    throw sdkError;
   } catch (e: unknown) {
     const err = e as { code?: string; message?: string };
     console.error('Firestore error al guardar:', err);
-    let errText = 'Error al guardar';
+    let errText = 'Pendiente de subir (reintentando)';
+    let isQueued = true;
     if (err.code === 'permission-denied') {
       errText = 'Permiso denegado (revisa Reglas en Firebase Console)';
+      isQueued = false;
     } else if (err.code === 'unauthenticated') {
       errText = 'API Key no autorizada';
+      isQueued = false;
     }
     return {
       ok: false,
+      queued: isQueued,
       statusText: errText,
       errorMessage: err.message || errText,
     };
+  }
+}
+
+function toFirestoreRestValue(val: unknown): Record<string, unknown> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return { nullValue: null };
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (val instanceof Date) return { timestampValue: val.toISOString() };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => toFirestoreRestValue(item)) } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, unknown> = {};
+    Object.entries(val as Record<string, unknown>).forEach(([k, v]) => {
+      if (v !== undefined) {
+        fields[k] = toFirestoreRestValue(v);
+      }
+    });
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function escapeFirestoreFieldPath(path: string): string {
+  return path
+    .split('.')
+    .map((seg) =>
+      /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(seg) ? seg : `\`${seg.replace(/`/g, '\\`')}\``,
+    )
+    .join('.');
+}
+
+async function patchFirestoreDocViaRest(
+  collectionName: string,
+  docId: string,
+  fieldsPayload: Record<string, unknown>,
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const apiKey = encodeURIComponent(getActiveFirebaseApiKey());
+    const rootFields: Record<string, unknown> = {};
+    const fieldPaths: string[] = [];
+
+    Object.entries(fieldsPayload).forEach(([key, value]) => {
+      if (value === undefined) return;
+      if (key.includes('.')) {
+        const dotIdx = key.indexOf('.');
+        const mapName = key.slice(0, dotIdx);
+        const childKey = key.slice(dotIdx + 1);
+        const existingMap = (rootFields[mapName] as { mapValue?: { fields: Record<string, unknown> } }) || {
+          mapValue: { fields: {} },
+        };
+        existingMap.mapValue!.fields[childKey] = toFirestoreRestValue(value);
+        rootFields[mapName] = existingMap;
+        fieldPaths.push(escapeFirestoreFieldPath(key));
+      } else {
+        rootFields[key] = toFirestoreRestValue(value);
+        fieldPaths.push(escapeFirestoreFieldPath(key));
+      }
+    });
+
+    if (fieldPaths.length === 0) return true;
+
+    const maskQuery = fieldPaths
+      .map((fp) => `updateMask.fieldPaths=${encodeURIComponent(fp)}`)
+      .join('&');
+    const url = `https://firestore.googleapis.com/v1/projects/${DEFAULT_FIREBASE_CONFIG.projectId}/databases/(default)/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}?${maskQuery}&key=${apiKey}`;
+
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fields: rootFields }),
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

@@ -85,6 +85,7 @@ import {
   getSortedWeekKeys,
   hasBasalEntryInputData,
   hasShootMeasurements,
+  hasValveInputData,
   LEGACY_NON_EXISTENT_MODULES,
   normalizeBasalesList,
   normalizeMasterCatalog,
@@ -102,9 +103,62 @@ import {
 } from './utils/calculations';
 import { exportToExcel } from './utils/excelExport';
 
+interface PendingSyncQueue {
+  valveIds: string[];
+  basalIds: string[];
+  fullValves: boolean;
+  fullBasals: boolean;
+}
+
 function getStateStorageKey(userId?: string): string {
   if (!userId || userId === 'default') return STORAGE_KEY_STATE;
   return `${STORAGE_KEY_STATE}__${userId}`;
+}
+
+function getPendingSyncKey(userId?: string): string {
+  if (!userId || userId === 'default') return `${STORAGE_KEY_STATE}__pending_sync`;
+  return `${STORAGE_KEY_STATE}__pending_sync__${userId}`;
+}
+
+function loadPendingSyncQueue(userId?: string): PendingSyncQueue {
+  try {
+    const raw = localStorage.getItem(getPendingSyncKey(userId));
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PendingSyncQueue>;
+      return {
+        valveIds: Array.isArray(parsed.valveIds) ? parsed.valveIds.filter(Boolean) : [],
+        basalIds: Array.isArray(parsed.basalIds) ? parsed.basalIds.filter(Boolean) : [],
+        fullValves: Boolean(parsed.fullValves),
+        fullBasals: Boolean(parsed.fullBasals),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { valveIds: [], basalIds: [], fullValves: false, fullBasals: false };
+}
+
+function savePendingSyncQueue(userId: string | undefined, queue: PendingSyncQueue): void {
+  try {
+    const isEmpty =
+      queue.valveIds.length === 0 &&
+      queue.basalIds.length === 0 &&
+      !queue.fullValves &&
+      !queue.fullBasals;
+    if (isEmpty) {
+      localStorage.removeItem(getPendingSyncKey(userId));
+    } else {
+      localStorage.setItem(getPendingSyncKey(userId), JSON.stringify(queue));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function countPendingSyncItems(queue: PendingSyncQueue): number {
+  const uniqueIds = new Set([...queue.valveIds, ...queue.basalIds]);
+  if (uniqueIds.size > 0) return uniqueIds.size;
+  return queue.fullValves || queue.fullBasals ? 1 : 0;
 }
 
 function loadInitialActiveUser(): EvaluatorProfile | null {
@@ -470,16 +524,29 @@ export default function App() {
   const [isSubmittingBasal, setIsSubmittingBasal] = useState<boolean>(false);
   const [lastBasalSubmissionNotice, setLastBasalSubmissionNotice] = useState<string | null>(null);
 
+  const initialActiveUserId = activeUser?.id || 'default';
+  const initialPendingQueue = useMemo(
+    () => loadPendingSyncQueue(initialActiveUserId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() =>
+    countPendingSyncItems(initialPendingQueue),
+  );
+  const [isRetryingPendingSync, setIsRetryingPendingSync] = useState<boolean>(false);
+
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingLocalSaveRef = useRef<boolean>(false);
   const lastLocalEditAtRef = useRef<number>(0);
-  const dirtyValveIdsRef = useRef<Set<string>>(new Set());
-  const fullValveSyncPendingRef = useRef<boolean>(false);
-  const dirtyBasalIdsRef = useRef<Set<string>>(new Set());
-  const fullBasalSyncPendingRef = useRef<boolean>(false);
+  const dirtyValveIdsRef = useRef<Set<string>>(new Set(initialPendingQueue.valveIds));
+  const fullValveSyncPendingRef = useRef<boolean>(initialPendingQueue.fullValves);
+  const dirtyBasalIdsRef = useRef<Set<string>>(new Set(initialPendingQueue.basalIds));
+  const fullBasalSyncPendingRef = useRef<boolean>(initialPendingQueue.fullBasals);
   const prunedLegacyRemoteRef = useRef<boolean>(false);
   const healedBasalesRemoteRef = useRef<boolean>(false);
+  const healedValvesRemoteRef = useRef<boolean>(false);
+  const isFlushingCloudRef = useRef<boolean>(false);
   const activeUserRef = useRef<EvaluatorProfile | null>(activeUser);
   activeUserRef.current = activeUser;
   const latestStateRef = useRef<AppState>(appState);
@@ -490,6 +557,17 @@ export default function App() {
   currentValveIndexRef.current = currentValveIndex;
   const currentBasalIndexRef = useRef<number>(currentBasalIndex);
   currentBasalIndexRef.current = currentBasalIndex;
+
+  const syncPendingQueueToStorage = useCallback((userId: string) => {
+    const queue: PendingSyncQueue = {
+      valveIds: Array.from(dirtyValveIdsRef.current),
+      basalIds: Array.from(dirtyBasalIdsRef.current),
+      fullValves: fullValveSyncPendingRef.current,
+      fullBasals: fullBasalSyncPendingRef.current,
+    };
+    savePendingSyncQueue(userId, queue);
+    setPendingSyncCount(countPendingSyncItems(queue));
+  }, []);
 
   const notify = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -620,41 +698,59 @@ export default function App() {
     [],
   );
 
-  const persistState = useCallback((nextState: AppState) => {
-    const userId = activeUserRef.current?.id || 'default';
-    lastLocalEditAtRef.current = Date.now();
-    pendingLocalSaveRef.current = true;
+  const persistState = useCallback(
+    (nextState: AppState) => {
+      const userId = activeUserRef.current?.id || 'default';
+      lastLocalEditAtRef.current = Date.now();
+      pendingLocalSaveRef.current = true;
+      syncPendingQueueToStorage(userId);
 
-    try {
-      localStorage.setItem(getStateStorageKey(userId), JSON.stringify(nextState));
-    } catch {
-      // Ignore storage quota errors
-    }
-
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    saveTimeoutRef.current = setTimeout(async () => {
-      saveTimeoutRef.current = null;
-      const useFullValves = fullValveSyncPendingRef.current;
-      const dirtyValves = useFullValves ? undefined : Array.from(dirtyValveIdsRef.current);
-      fullValveSyncPendingRef.current = false;
-      dirtyValveIdsRef.current.clear();
-
-      const useFullBasals = fullBasalSyncPendingRef.current;
-      const dirtyBasals = useFullBasals ? undefined : Array.from(dirtyBasalIdsRef.current);
-      fullBasalSyncPendingRef.current = false;
-      dirtyBasalIdsRef.current.clear();
-
-      const res = await saveStateToFirestore(nextState, dirtyValves, userId, dirtyBasals);
-      pendingLocalSaveRef.current = false;
-      if (res.ok) {
-        setFirestoreOnline(true);
-        setFirestoreStatusText(res.statusText);
-      } else if (res.statusText !== 'Modo Local') {
-        setFirestoreOnline(false);
-        setFirestoreStatusText(res.statusText);
+      try {
+        localStorage.setItem(getStateStorageKey(userId), JSON.stringify(nextState));
+      } catch {
+        // Ignore storage quota errors
       }
-    }, 500);
-  }, []);
+
+      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = setTimeout(async () => {
+        saveTimeoutRef.current = null;
+        if (isFlushingCloudRef.current) return;
+        isFlushingCloudRef.current = true;
+        try {
+          const attemptEditTs = lastLocalEditAtRef.current;
+          const useFullValves = fullValveSyncPendingRef.current;
+          const dirtyValves = useFullValves ? undefined : Array.from(dirtyValveIdsRef.current);
+
+          const useFullBasals = fullBasalSyncPendingRef.current;
+          const dirtyBasals = useFullBasals ? undefined : Array.from(dirtyBasalIdsRef.current);
+
+          const res = await saveStateToFirestore(nextState, dirtyValves, userId, dirtyBasals);
+          pendingLocalSaveRef.current = false;
+
+          if ((activeUserRef.current?.id || 'default') !== userId) return;
+
+          if (res.ok && !res.queued) {
+            if (lastLocalEditAtRef.current === attemptEditTs) {
+              fullValveSyncPendingRef.current = false;
+              dirtyValveIdsRef.current.clear();
+              fullBasalSyncPendingRef.current = false;
+              dirtyBasalIdsRef.current.clear();
+              syncPendingQueueToStorage(userId);
+            }
+            setFirestoreOnline(true);
+            setFirestoreStatusText(res.statusText);
+          } else if (res.statusText !== 'Modo Local') {
+            syncPendingQueueToStorage(userId);
+            setFirestoreOnline(false);
+            setFirestoreStatusText(res.statusText);
+          }
+        } finally {
+          isFlushingCloudRef.current = false;
+        }
+      }, 500);
+    },
+    [syncPendingQueueToStorage],
+  );
 
   const persistStateImmediately = useCallback(
     async (
@@ -664,6 +760,7 @@ export default function App() {
       const userId = activeUserRef.current?.id || 'default';
       lastLocalEditAtRef.current = Date.now();
       pendingLocalSaveRef.current = true;
+      syncPendingQueueToStorage(userId);
 
       try {
         localStorage.setItem(getStateStorageKey(userId), JSON.stringify(nextState));
@@ -679,28 +776,63 @@ export default function App() {
       const forceValves = typeof forceFull === 'boolean' ? forceFull : Boolean(forceFull.fullValves);
       const forceBasals = typeof forceFull === 'boolean' ? forceFull : Boolean(forceFull.fullBasals);
 
+      const attemptEditTs = lastLocalEditAtRef.current;
       const useFullValves = forceValves || fullValveSyncPendingRef.current;
       const dirtyValves = useFullValves ? undefined : Array.from(dirtyValveIdsRef.current);
-      fullValveSyncPendingRef.current = false;
-      dirtyValveIdsRef.current.clear();
 
       const useFullBasals = forceBasals || fullBasalSyncPendingRef.current;
       const dirtyBasals = useFullBasals ? undefined : Array.from(dirtyBasalIdsRef.current);
-      fullBasalSyncPendingRef.current = false;
-      dirtyBasalIdsRef.current.clear();
 
-      const res = await saveStateToFirestore(nextState, dirtyValves, userId, dirtyBasals);
+      let stateToSave = nextState;
+      if ((useFullValves || useFullBasals) && hasConfiguredFirebaseKey()) {
+        try {
+          const remoteRes = await Promise.race([
+            reloadStateFromFirestore(userId),
+            new Promise<{ exists: false }>((resolve) =>
+              setTimeout(() => resolve({ exists: false }), 4000),
+            ),
+          ]);
+          if (remoteRes.exists && 'data' in remoteRes && remoteRes.data) {
+            stateToSave = buildMergedState(nextState, remoteRes.data, true);
+          }
+        } catch {
+          // Proceed with local state if remote pre-check fails
+        }
+      }
+
+      isFlushingCloudRef.current = true;
+      let res: Awaited<ReturnType<typeof saveStateToFirestore>>;
+      try {
+        res = await saveStateToFirestore(stateToSave, dirtyValves, userId, dirtyBasals);
+      } finally {
+        isFlushingCloudRef.current = false;
+      }
       pendingLocalSaveRef.current = false;
-      if (res.ok) {
+
+      if ((activeUserRef.current?.id || 'default') !== userId) {
+        return res;
+      }
+
+      if (res.ok && !res.queued) {
+        if (lastLocalEditAtRef.current === attemptEditTs) {
+          fullValveSyncPendingRef.current = false;
+          dirtyValveIdsRef.current.clear();
+          fullBasalSyncPendingRef.current = false;
+          dirtyBasalIdsRef.current.clear();
+          syncPendingQueueToStorage(userId);
+        }
         setFirestoreOnline(true);
         setFirestoreStatusText(res.statusText);
       } else if (res.statusText !== 'Modo Local') {
+        syncPendingQueueToStorage(userId);
         setFirestoreOnline(false);
         setFirestoreStatusText(res.statusText);
       }
       return res;
     },
-    [],
+    // buildMergedState is declared right below and stable in runtime via refs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [syncPendingQueueToStorage],
   );
 
   const buildMergedState = useCallback(
@@ -888,6 +1020,13 @@ export default function App() {
       const needsBasalesArrayHeal = Object.values(remote.basalesById || {}).some(
         (b) => b && b.id && !remoteDeletedBasales.has(b.id) && !remoteBasalesArrIds.has(b.id) && hasBasalEntryInputData(b),
       );
+      const remoteValvesArrIds = new Set(
+        (remote.valves || []).map((v) => v?.id).filter(Boolean),
+      );
+      const remoteDeletedValves = new Set(remote.deletedValveIds || []);
+      const needsValvesArrayHeal = Object.values(remote.valvesById || {}).some(
+        (v) => v && v.id && !remoteDeletedValves.has(v.id) && !remoteValvesArrIds.has(v.id) && hasValveInputData(v),
+      );
       setAppState((prev) => {
         const merged = buildMergedState(prev, remote, force);
         try {
@@ -900,10 +1039,21 @@ export default function App() {
           setTimeout(() => {
             void saveStateToFirestore(merged, undefined, userId, undefined);
           }, 300);
-        } else if (needsBasalesArrayHeal && !healedBasalesRemoteRef.current) {
-          healedBasalesRemoteRef.current = true;
+        } else if (
+          (needsValvesArrayHeal && !healedValvesRemoteRef.current) ||
+          (needsBasalesArrayHeal && !healedBasalesRemoteRef.current)
+        ) {
+          const healValves = needsValvesArrayHeal && !healedValvesRemoteRef.current;
+          const healBasales = needsBasalesArrayHeal && !healedBasalesRemoteRef.current;
+          if (healValves) healedValvesRemoteRef.current = true;
+          if (healBasales) healedBasalesRemoteRef.current = true;
           setTimeout(() => {
-            void saveStateToFirestore(merged, [], userId, undefined);
+            void saveStateToFirestore(
+              merged,
+              healValves ? undefined : [],
+              userId,
+              healBasales ? undefined : [],
+            );
           }, 400);
         }
         return merged;
@@ -1020,7 +1170,38 @@ export default function App() {
     }
   }, [refreshCloudSummaries]);
 
-  // Subscribe to active user's document, immediately pull latest server/REST copy, and flush on leave
+  const hasPendingCloudWrites = useCallback(
+    () =>
+      Boolean(
+        saveTimeoutRef.current ||
+          dirtyValveIdsRef.current.size > 0 ||
+          dirtyBasalIdsRef.current.size > 0 ||
+          fullValveSyncPendingRef.current ||
+          fullBasalSyncPendingRef.current,
+      ),
+    [],
+  );
+
+  const retryPendingCloudSync = useCallback(async () => {
+    if (!activeUserRef.current || isFlushingCloudRef.current) return;
+    if (
+      dirtyValveIdsRef.current.size === 0 &&
+      dirtyBasalIdsRef.current.size === 0 &&
+      !fullValveSyncPendingRef.current &&
+      !fullBasalSyncPendingRef.current
+    ) {
+      return;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    setIsRetryingPendingSync(true);
+    try {
+      await persistStateImmediately(latestStateRef.current, false);
+    } finally {
+      setIsRetryingPendingSync(false);
+    }
+  }, [persistStateImmediately]);
+
+  // Subscribe to active user's document, immediately pull latest server/REST copy, flush pending edits, and auto-retry on reconnect
   useEffect(() => {
     const init = initFirestoreClient();
     const userId = activeUser?.id;
@@ -1032,8 +1213,17 @@ export default function App() {
         if (cancelled || activeUserRef.current?.id !== userId) return;
         if (res.exists && res.data) {
           applyRemoteState(res.data, true);
-          setFirestoreOnline(true);
-          setFirestoreStatusText('Sincronizado');
+          if (
+            dirtyValveIdsRef.current.size > 0 ||
+            dirtyBasalIdsRef.current.size > 0 ||
+            fullValveSyncPendingRef.current ||
+            fullBasalSyncPendingRef.current
+          ) {
+            void retryPendingCloudSync();
+          } else {
+            setFirestoreOnline(true);
+            setFirestoreStatusText('Sincronizado');
+          }
         } else if (res.error) {
           setFirestoreOnline(false);
           setFirestoreStatusText('Error al cargar nube');
@@ -1054,8 +1244,15 @@ export default function App() {
           },
           (online, text) => {
             if (!cancelled) {
-              setFirestoreOnline(online);
-              setFirestoreStatusText(text);
+              const hasLocalUnsynced =
+                dirtyValveIdsRef.current.size > 0 ||
+                dirtyBasalIdsRef.current.size > 0 ||
+                fullValveSyncPendingRef.current ||
+                fullBasalSyncPendingRef.current;
+              setFirestoreOnline(online && !hasLocalUnsynced);
+              setFirestoreStatusText(
+                hasLocalUnsynced && online ? 'Subiendo cambios pendientes...' : text,
+              );
             }
           },
           userId,
@@ -1063,35 +1260,47 @@ export default function App() {
       : null;
 
     const flushOnLeave = () => {
-      if (
-        activeUserRef.current &&
-        (saveTimeoutRef.current ||
-          dirtyValveIdsRef.current.size > 0 ||
-          dirtyBasalIdsRef.current.size > 0 ||
-          fullValveSyncPendingRef.current ||
-          fullBasalSyncPendingRef.current)
-      ) {
+      if (activeUserRef.current && hasPendingCloudWrites()) {
         void persistStateImmediately(latestStateRef.current);
       }
     };
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         flushOnLeave();
+      } else if (document.visibilityState === 'visible') {
+        void retryPendingCloudSync();
       }
     };
+    const handleOnline = () => {
+      void retryPendingCloudSync();
+    };
+    const retryInterval = setInterval(() => {
+      void retryPendingCloudSync();
+    }, 20000);
 
     window.addEventListener('pagehide', flushOnLeave);
+    window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       cancelled = true;
+      clearInterval(retryInterval);
       window.removeEventListener('pagehide', flushOnLeave);
+      window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (unsubscribe) unsubscribe();
       if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
       if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     };
-  }, [activeUser?.id, activeUser?.name, applyRemoteState, notify, persistStateImmediately]);
+  }, [
+    activeUser?.id,
+    activeUser?.name,
+    applyRemoteState,
+    hasPendingCloudWrites,
+    notify,
+    persistStateImmediately,
+    retryPendingCloudSync,
+  ]);
 
   const updateStateAndPersist = useCallback(
     (updater: (prev: AppState) => AppState, recalculate = false) => {
@@ -1561,12 +1770,12 @@ export default function App() {
       setCurrentValveIndex(nextIdx);
       const res = await persistStateImmediately(nextState, false);
 
-      if (res.ok || res.statusText === 'Modo Local') {
-        const msg = `✓ Datos enviados: Válvula ${currValve.nombre} guardada (${res.statusText}). Ahora estás llenando la nueva Válvula ${nextValveNum} (espacios vacíos).`;
+      if (res.ok && !res.queued) {
+        const msg = `✓ Datos enviados a la nube: Válvula ${currValve.nombre} guardada. Ahora estás llenando la nueva Válvula ${nextValveNum} (espacios vacíos).`;
         setLastSubmissionNotice(msg);
         notify(msg);
       } else {
-        const msg = `Guardado local listo (Válvula ${currValve.nombre}). Nueva Válvula ${nextValveNum} vacía. Nota nube: ${res.statusText}`;
+        const msg = `⏳ Guardado solo en tu celular (Válvula ${currValve.nombre}). ${res.statusText}. No borres el navegador; se subirá automático al mejorar la señal.`;
         setLastSubmissionNotice(msg);
         notify(msg);
       }
@@ -1955,12 +2164,12 @@ export default function App() {
       setCurrentBasalIndex(nextIdx);
       const res = await persistStateImmediately(nextState, false);
 
-      if (res.ok || res.statusText === 'Modo Local') {
-        const msg = `✓ Seguimiento Basales enviado: Válvula ${currEntry.valvula} guardada (${res.statusText}). Nueva ficha Válvula ${nextValveNum} lista.`;
+      if (res.ok && !res.queued) {
+        const msg = `✓ Seguimiento Basales enviado a la nube: Válvula ${currEntry.valvula} guardada. Nueva ficha Válvula ${nextValveNum} lista.`;
         setLastBasalSubmissionNotice(msg);
         notify(msg);
       } else {
-        const msg = `Guardado local listo (Basales Válvula ${currEntry.valvula}). Nota nube: ${res.statusText}`;
+        const msg = `⏳ Guardado solo en tu celular (Basales Válvula ${currEntry.valvula}). ${res.statusText}. Se subirá automático al mejorar la señal.`;
         setLastBasalSubmissionNotice(msg);
         notify(msg);
       }
@@ -2487,12 +2696,15 @@ export default function App() {
       // ignore
     }
 
-    dirtyValveIdsRef.current.clear();
-    fullValveSyncPendingRef.current = false;
-    dirtyBasalIdsRef.current.clear();
-    fullBasalSyncPendingRef.current = false;
+    const nextPending = loadPendingSyncQueue(user.id);
+    dirtyValveIdsRef.current = new Set(nextPending.valveIds);
+    fullValveSyncPendingRef.current = nextPending.fullValves;
+    dirtyBasalIdsRef.current = new Set(nextPending.basalIds);
+    fullBasalSyncPendingRef.current = nextPending.fullBasals;
+    setPendingSyncCount(countPendingSyncItems(nextPending));
     prunedLegacyRemoteRef.current = false;
     healedBasalesRemoteRef.current = false;
+    healedValvesRemoteRef.current = false;
     pendingLocalSaveRef.current = false;
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
@@ -2545,13 +2757,38 @@ export default function App() {
     }
     const userId = activeUserRef.current?.id || 'default';
     setFirestoreOnline(false);
-    setFirestoreStatusText('Sincronizando...');
-    const res = await saveStateToFirestore(appState, undefined, userId);
-    setFirestoreOnline(res.ok);
-    setFirestoreStatusText(res.statusText);
-    if (res.ok) {
-      notify('¡Datos sincronizados exitosamente con Cloud Firestore en do-proyecto-fenologia!');
+    setFirestoreStatusText('Sincronizando (fusionando con nube)...');
+
+    let mergedForSync = latestStateRef.current;
+    try {
+      const remoteRes = await reloadStateFromFirestore(userId);
+      if (remoteRes.exists && remoteRes.data) {
+        mergedForSync = buildMergedState(latestStateRef.current, remoteRes.data, true);
+        setAppState(mergedForSync);
+        try {
+          localStorage.setItem(getStateStorageKey(userId), JSON.stringify(mergedForSync));
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // Fall back to local state if remote fetch fails
+    }
+
+    const res = await saveStateToFirestore(mergedForSync, undefined, userId, undefined);
+    if (res.ok && !res.queued) {
+      fullValveSyncPendingRef.current = false;
+      dirtyValveIdsRef.current.clear();
+      fullBasalSyncPendingRef.current = false;
+      dirtyBasalIdsRef.current.clear();
+      syncPendingQueueToStorage(userId);
+      setFirestoreOnline(true);
+      setFirestoreStatusText(res.statusText);
+      notify('¡Datos fusionados y sincronizados exitosamente con Cloud Firestore!');
     } else {
+      syncPendingQueueToStorage(userId);
+      setFirestoreOnline(false);
+      setFirestoreStatusText(res.statusText);
       notify('Error al sincronizar con Firestore: ' + (res.errorMessage || res.statusText));
     }
   };
@@ -2874,6 +3111,46 @@ export default function App() {
         onClearAllValvesForNewDay={handleClearAllValvesForNewDay}
         onResetDefaults={handleResetDefaults}
       />
+
+      {pendingSyncCount > 0 && (
+        <div
+          style={{
+            background: '#fffbeb',
+            borderBottom: '1px solid #f59e0b',
+            color: '#92400e',
+            padding: '8px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexWrap: 'wrap',
+            gap: '10px',
+            fontSize: '0.86rem',
+            fontWeight: 700,
+          }}
+        >
+          <span>
+            <i className="fa-solid fa-cloud-arrow-up" /> Hay {pendingSyncCount}{' '}
+            {pendingSyncCount === 1 ? 'ficha pendiente' : 'fichas pendientes'} de subir a la nube
+            (guardadas en tu celular). No borres los datos del navegador.
+          </span>
+          <button
+            className="btn btn-sm"
+            style={{
+              background: '#d97706',
+              color: '#ffffff',
+              border: 'none',
+              padding: '4px 12px',
+              borderRadius: '6px',
+              fontWeight: 700,
+              cursor: isRetryingPendingSync ? 'wait' : 'pointer',
+            }}
+            disabled={isRetryingPendingSync}
+            onClick={() => void retryPendingCloudSync()}
+          >
+            {isRetryingPendingSync ? 'Subiendo...' : 'Subir ahora'}
+          </button>
+        </div>
+      )}
 
       <div className="container">
         <div className="edit-mode-banner">
