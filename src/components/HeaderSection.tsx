@@ -9,6 +9,7 @@ import {
 } from '../utils/calculations';
 
 interface HeaderSectionProps {
+  isAdmin: boolean;
   isEditMode: boolean;
   companyTitle: string;
   reportTitle: string;
@@ -49,6 +50,7 @@ interface HeaderSectionProps {
 }
 
 export const HeaderSection: React.FC<HeaderSectionProps> = ({
+  isAdmin,
   isEditMode,
   companyTitle,
   reportTitle,
@@ -121,20 +123,27 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
               display: 'inline-flex',
               alignItems: 'center',
               gap: '6px',
-              cursor: 'pointer',
+              cursor: isAdmin ? 'pointer' : 'default',
               marginTop: '4px',
             }}
-            onClick={onOpenFirebaseConfig}
-            title="Clic para ver estado de Cloud Firestore"
+            onClick={isAdmin ? onOpenFirebaseConfig : undefined}
+            title={isAdmin ? 'Clic para ver estado de Cloud Firestore' : 'Estado de sincronización'}
           >
-            <i className="fa-solid fa-fire" />{' '}
+            <i className={`fa-solid ${firestoreOnline ? 'fa-cloud-arrow-up' : 'fa-wifi'}`} />{' '}
             <span id="firestoreStatusText">
-              Cloud Firestore: <strong>{firestoreStatusText}</strong>
+              {isAdmin ? (
+                <>
+                  Cloud Firestore: <strong>{firestoreStatusText}</strong>
+                </>
+              ) : (
+                <strong>{firestoreStatusText}</strong>
+              )}
             </span>
           </div>
         </div>
       </div>
 
+      {isAdmin && (
       <div className="week-control-bar">
         <label>
           <i className="fa-solid fa-calendar-week" /> Semana:
@@ -266,6 +275,7 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           </select>
         </div>
       </div>
+      )}
 
       <div className="report-metadata-grid" id="metadataGrid">
         <div className="meta-item">
@@ -381,20 +391,26 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           <span className="meta-label">
             <i className="fa-solid fa-user-check" /> Evaluador(a)
           </span>
-          <select
-            id="metaEvaluador"
-            className="meta-value"
-            style={{ background: 'transparent', width: '100%', cursor: 'pointer' }}
-            value={evaluador || EVALUATOR_OPTIONS[0]}
-            onChange={(e) => onUpdateField('evaluador', e.target.value)}
-            title="Selecciona la evaluadora que registra los datos"
-          >
-            {currentEvaluadorOptions.map((ev) => (
-              <option key={ev} value={ev}>
-                {ev}
-              </option>
-            ))}
-          </select>
+          {isAdmin ? (
+            <select
+              id="metaEvaluador"
+              className="meta-value"
+              style={{ background: 'transparent', width: '100%', cursor: 'pointer' }}
+              value={evaluador || EVALUATOR_OPTIONS[0]}
+              onChange={(e) => onUpdateField('evaluador', e.target.value)}
+              title="Selecciona la evaluadora que registra los datos"
+            >
+              {currentEvaluadorOptions.map((ev) => (
+                <option key={ev} value={ev}>
+                  {ev}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <div className="meta-value" id="metaEvaluador" style={{ opacity: 0.9 }}>
+              {evaluador || EVALUATOR_OPTIONS[0]}
+            </div>
+          )}
         </div>
       </div>
     </section>

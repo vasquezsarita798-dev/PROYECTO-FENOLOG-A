@@ -43,6 +43,7 @@ interface BasalesTrackingViewProps {
   masterCatalog: MasterCatalogItem[];
   currentIndex: number;
   selectedModuleFilter: string;
+  isAdmin?: boolean;
   fechaEvaluacion: string;
   fechaAnterior: string;
   growthRateBasis: GrowthRateBasis;
@@ -84,6 +85,7 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
   masterCatalog,
   currentIndex,
   selectedModuleFilter,
+  isAdmin = true,
   fechaEvaluacion,
   fechaAnterior,
   growthRateBasis,
@@ -300,20 +302,22 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
             Cada válvula registra 3 plantas (<b>Planta 1, Planta 2, Planta 3</b>) y sus 3 flujos en{' '}
             <b>Seguimiento Basales</b>.
           </span>
-          <button
-            className="btn btn-sm btn-secondary"
-            style={{
-              whiteSpace: 'nowrap',
-              color: '#b45309',
-              borderColor: '#f59e0b',
-              background: '#fffbeb',
-              fontWeight: 700,
-            }}
-            onClick={onClearAllForNewDay}
-            title="Limpia la lista de Seguimiento Basales para iniciar una nueva jornada"
-          >
-            <i className="fa-solid fa-broom" /> Nueva Jornada Basales
-          </button>
+          {isAdmin && (
+            <button
+              className="btn btn-sm btn-secondary"
+              style={{
+                whiteSpace: 'nowrap',
+                color: '#b45309',
+                borderColor: '#f59e0b',
+                background: '#fffbeb',
+                fontWeight: 700,
+              }}
+              onClick={onClearAllForNewDay}
+              title="Limpia la lista de Seguimiento Basales para iniciar una nueva jornada"
+            >
+              <i className="fa-solid fa-broom" /> Nueva Jornada Basales
+            </button>
+          )}
         </div>
       </div>
 
@@ -390,16 +394,18 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
               >
                 Mód. {entry.modulo} · Turno {resolveEntryTurno(entry)}
               </span>
-              <span
-                className="valve-tab-del"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteEntry(idx);
-                }}
-                title="Eliminar registro"
-              >
-                &times;
-              </span>
+              {isAdmin && (
+                <span
+                  className="valve-tab-del"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteEntry(idx);
+                  }}
+                  title="Eliminar registro"
+                >
+                  &times;
+                </span>
+              )}
             </div>
           );
         })}
@@ -527,26 +533,30 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
                 </select>
               </div>
 
-              <button
-                className="btn btn-sm btn-secondary"
-                onClick={() => onAddPlantToEntry(safeIdx)}
-                title="Agregar una planta adicional a este Seguimiento Basales"
-              >
-                <i className="fa-solid fa-plus" /> Agregar Planta
-              </button>
-              <button
-                className="btn btn-sm btn-secondary"
-                onClick={onResetCurrentToZero}
-                title="Dejar vacíos todos los espacios de este Seguimiento Basales"
-              >
-                <i className="fa-solid fa-eraser" /> Vaciar Ficha
-              </button>
-              <button
-                className="btn btn-sm btn-danger"
-                onClick={() => onDeleteEntry(safeIdx)}
-              >
-                <i className="fa-solid fa-trash" /> Eliminar
-              </button>
+              {isAdmin && (
+                <>
+                  <button
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => onAddPlantToEntry(safeIdx)}
+                    title="Agregar una planta adicional a este Seguimiento Basales"
+                  >
+                    <i className="fa-solid fa-plus" /> Agregar Planta
+                  </button>
+                  <button
+                    className="btn btn-sm btn-secondary"
+                    onClick={onResetCurrentToZero}
+                    title="Dejar vacíos todos los espacios de este Seguimiento Basales"
+                  >
+                    <i className="fa-solid fa-eraser" /> Vaciar Ficha
+                  </button>
+                  <button
+                    className="btn btn-sm btn-danger"
+                    onClick={() => onDeleteEntry(safeIdx)}
+                  >
+                    <i className="fa-solid fa-trash" /> Eliminar
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -600,13 +610,15 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
                       >
                         Tasa: <b>{m.tasaCrec}</b> cm/d
                       </span>
-                      <button
-                        className="action-icon-btn"
-                        onClick={() => onDeletePlantFromEntry(safeIdx, pIdx)}
-                        title="Eliminar planta"
-                      >
-                        <i className="fa-solid fa-trash" />
-                      </button>
+                      {isAdmin && (
+                        <button
+                          className="action-icon-btn"
+                          onClick={() => onDeletePlantFromEntry(safeIdx, pIdx)}
+                          title="Eliminar planta"
+                        >
+                          <i className="fa-solid fa-trash" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -1286,13 +1298,15 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <button
-                className="btn btn-secondary"
-                onClick={onResetCurrentToZero}
-                title="Dejar vacíos todos los espacios de este Seguimiento Basales"
-              >
-                <i className="fa-solid fa-eraser" /> Vaciar esta Ficha
-              </button>
+              {isAdmin && (
+                <button
+                  className="btn btn-secondary"
+                  onClick={onResetCurrentToZero}
+                  title="Dejar vacíos todos los espacios de este Seguimiento Basales"
+                >
+                  <i className="fa-solid fa-eraser" /> Vaciar esta Ficha
+                </button>
+              )}
               <button
                 className="btn btn-success"
                 onClick={onSubmitAndNext}
@@ -1309,7 +1323,7 @@ export const BasalesTrackingView: React.FC<BasalesTrackingViewProps> = ({
         </>
       )}
 
-      {summaryRows.length > 0 && (
+      {isAdmin && summaryRows.length > 0 && (
         <div className="table-container-card" style={{ marginTop: '20px' }}>
           <div className="section-header">
             <div className="section-title-wrap">

@@ -8,6 +8,7 @@ import { HeaderSection } from './components/HeaderSection';
 import { KpisSection } from './components/KpisSection';
 import {
   ActionDialogModal,
+  AdminAccessModal,
   EvaluatorProfileModal,
   FirebaseModal,
   MasterCatalogModal,
@@ -31,6 +32,7 @@ import {
   DEFAULT_VALVES_DATA,
   DEFAULT_WEEKLY_DATES,
   DEFAULT_WEEKLY_MODULE_DATA,
+  SESSION_KEY_ADMIN_MODE,
   STORAGE_KEY_ACTIVE_USER,
   STORAGE_KEY_CATALOG,
   STORAGE_KEY_STATE,
@@ -40,15 +42,18 @@ import {
   buildPresetEvaluatorProfiles,
   deleteEvaluationDocFromFirestore,
   extractAndSaveCustomFirebaseKey,
+  fetchAdminPin,
   fetchAllEvaluatorsWorkspaces,
   fetchRegisteredEvaluators,
   getActiveFirebaseApiKey,
+  getCachedAdminPin,
   getEvaluationDocId,
   hasConfiguredFirebaseKey,
   initFirestoreClient,
   loadHistoricalWeeksFromFirestore,
   registerEvaluatorProfile,
   reloadStateFromFirestore,
+  saveAdminPin,
   saveStateToFirestore,
   subscribeToEvaluationDoc,
 } from './services/firebase';
@@ -503,6 +508,14 @@ export default function App() {
   const [currentBasalIndex, setCurrentBasalIndex] = useState<number>(0);
   const [selectedBasalModuleFilter, setSelectedBasalModuleFilter] = useState<string>('ALL');
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
+  const [isAdmin, setIsAdmin] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(SESSION_KEY_ADMIN_MODE) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [modalAdminOpen, setModalAdminOpen] = useState<boolean>(false);
   const [currentView, setCurrentView] = useState<ViewMode>('valve');
   const [showAgronomiaSection, setShowAgronomiaSection] = useState<boolean>(true);
 
@@ -1131,7 +1144,9 @@ export default function App() {
       setIsLoadingUsers(false);
     });
     if (init.db) {
-      void refreshCloudSummaries();
+      if (isAdmin) {
+        void refreshCloudSummaries();
+      }
       void loadHistoricalWeeksFromFirestore(
         masterCatalogRef.current,
         latestStateRef.current.fundo,
@@ -2725,6 +2740,7 @@ export default function App() {
   };
 
   const handleCreateAndSelectUser = async (name: string) => {
+    if (!isAdmin) return;
     const profile = await registerEvaluatorProfile(name);
     setRegisteredUsers((prev) => {
       const map = new Map<string, EvaluatorProfile>();
@@ -2736,18 +2752,69 @@ export default function App() {
   };
 
   const handleOpenUserModal = () => {
+    if (!isAdmin && activeUserRef.current) return;
     setModalUserOpen(true);
     setIsLoadingUsers(true);
     void fetchRegisteredEvaluators().then((list) => {
       setRegisteredUsers(list);
       setIsLoadingUsers(false);
     });
-    void refreshCloudSummaries();
+    if (isAdmin) {
+      void refreshCloudSummaries();
+    }
   };
 
   const handleOpenFirebaseModal = () => {
+    if (!isAdmin) return;
     setModalFirebaseOpen(true);
     void refreshCloudSummaries();
+  };
+
+  const handleUnlockAdmin = async (pinInput: string): Promise<boolean> => {
+    const cleanInput = pinInput.trim();
+    const serverPin = await fetchAdminPin();
+    const effectivePin = serverPin || getCachedAdminPin();
+    if (cleanInput !== effectivePin) {
+      return false;
+    }
+    try {
+      sessionStorage.setItem(SESSION_KEY_ADMIN_MODE, 'true');
+    } catch {
+      // ignore
+    }
+    setIsAdmin(true);
+    setModalAdminOpen(false);
+    notify('Modo Administradora activado. Acceso total a reportería y descargas.');
+    void refreshCloudSummaries();
+    return true;
+  };
+
+  const handleLockAdmin = () => {
+    try {
+      sessionStorage.removeItem(SESSION_KEY_ADMIN_MODE);
+    } catch {
+      // ignore
+    }
+    setIsAdmin(false);
+    setIsEditMode(false);
+    setModalAdminOpen(false);
+    setModalMetricOpen(false);
+    setModalColumnOpen(false);
+    setModalFirebaseOpen(false);
+    setModalCatalogOpen(false);
+    setCurrentView((prev) => (prev === 'basales' ? 'basales' : 'valve'));
+    if (activeUserRef.current) {
+      setModalUserOpen(false);
+    }
+    notify('Modo Evaluadora activado (solo ingreso de datos).');
+  };
+
+  const handleChangeAdminPin = async (newPin: string) => {
+    const res = await saveAdminPin(newPin);
+    if (res.ok) {
+      notify('PIN de administradora actualizado.');
+    }
+    return res;
   };
 
   const handleForceSyncToFirestore = async () => {
@@ -3068,8 +3135,12 @@ export default function App() {
     }
   };
 
+  const effectiveEditMode = isAdmin && isEditMode;
+  const effectiveView: ViewMode =
+    !isAdmin && currentView !== 'valve' && currentView !== 'basales' ? 'valve' : currentView;
+
   return (
-    <div id="appBody" className={isEditMode ? 'edit-mode-active' : ''}>
+    <div id="appBody" className={effectiveEditMode ? 'edit-mode-active' : ''}>
       {toastMessage && (
         <div
           style={{
@@ -3096,9 +3167,11 @@ export default function App() {
       )}
 
       <TopActionBar
-        isEditMode={isEditMode}
+        isAdmin={isAdmin}
+        isEditMode={effectiveEditMode}
         activeUserName={activeUser?.name || 'Elegir Usuario'}
         onOpenUserSelector={handleOpenUserModal}
+        onOpenAdminModal={() => setModalAdminOpen(true)}
         onToggleEditMode={handleToggleEditMode}
         onAddNewValve={handleAddNewValve}
         onOpenNewMetric={() => setModalMetricOpen(true)}
@@ -3153,20 +3226,23 @@ export default function App() {
       )}
 
       <div className="container">
-        <div className="edit-mode-banner">
-          <div>
-            <i className="fa-solid fa-wand-magic-sparkles" />{' '}
-            <strong>Modo Edición Activado:</strong> Haz clic en cualquier título, texto, módulo,
-            métrica o encabezado para editarlo. Usa los botones rojos para quitar tarjetas, columnas
-            o secciones.
+        {isAdmin && (
+          <div className="edit-mode-banner">
+            <div>
+              <i className="fa-solid fa-wand-magic-sparkles" />{' '}
+              <strong>Modo Edición Activado:</strong> Haz clic en cualquier título, texto, módulo,
+              métrica o encabezado para editarlo. Usa los botones rojos para quitar tarjetas, columnas
+              o secciones.
+            </div>
+            <button className="btn btn-sm btn-secondary" onClick={handleToggleEditMode}>
+              Finalizar Edición
+            </button>
           </div>
-          <button className="btn btn-sm btn-secondary" onClick={handleToggleEditMode}>
-            Finalizar Edición
-          </button>
-        </div>
+        )}
 
         <HeaderSection
-          isEditMode={isEditMode}
+          isAdmin={isAdmin}
+          isEditMode={effectiveEditMode}
           companyTitle={appState.companyTitle}
           reportTitle={appState.reportTitle}
           fundo={appState.fundo}
@@ -3212,44 +3288,50 @@ export default function App() {
 
         <div className="view-selector-bar">
           <button
-            className={`view-btn ${currentView === 'valve' ? 'active' : ''}`}
+            className={`view-btn ${effectiveView === 'valve' ? 'active' : ''}`}
             id="btnViewValve"
             onClick={() => setCurrentView('valve')}
           >
             <i className="fa-solid fa-faucet-drip" /> 1. Vista por Válvula (3 Plantas &amp; 3
             Flujos)
           </button>
+          {isAdmin && (
+            <>
+              <button
+                className={`view-btn ${effectiveView === 'table' ? 'active' : ''}`}
+                id="btnViewTable"
+                onClick={() => setCurrentView('table')}
+              >
+                <i className="fa-solid fa-table" /> 2. Tabla Consolidada General (Módulos &amp;
+                Válvulas)
+              </button>
+              <button
+                className={`view-btn ${effectiveView === 'shoots' ? 'active' : ''}`}
+                id="btnViewShoots"
+                onClick={() => setCurrentView('shoots')}
+              >
+                <i className="fa-solid fa-list-ol" /> 3. Matriz Brote a Brote (15 Brotes / Planta)
+              </button>
+            </>
+          )}
           <button
-            className={`view-btn ${currentView === 'table' ? 'active' : ''}`}
-            id="btnViewTable"
-            onClick={() => setCurrentView('table')}
-          >
-            <i className="fa-solid fa-table" /> 2. Tabla Consolidada General (Módulos &amp;
-            Válvulas)
-          </button>
-          <button
-            className={`view-btn ${currentView === 'shoots' ? 'active' : ''}`}
-            id="btnViewShoots"
-            onClick={() => setCurrentView('shoots')}
-          >
-            <i className="fa-solid fa-list-ol" /> 3. Matriz Brote a Brote (15 Brotes / Planta)
-          </button>
-          <button
-            className={`view-btn ${currentView === 'basales' ? 'active' : ''}`}
+            className={`view-btn ${effectiveView === 'basales' ? 'active' : ''}`}
             id="btnViewBasales"
             onClick={() => setCurrentView('basales')}
           >
-            <i className="fa-solid fa-seedling" /> 4. Seguimiento Basales (3 Flujos · Brotes 1–5)
+            <i className="fa-solid fa-seedling" /> {isAdmin ? '4.' : '2.'} Seguimiento Basales (3
+            Flujos · Brotes 1–5)
           </button>
         </div>
 
-        {currentView === 'valve' && (
+        {effectiveView === 'valve' && (
           <ValveView
             valvesData={appState.valves}
             masterCatalog={masterCatalog}
             currentValveIndex={currentValveIndex}
             selectedModuleFilter={selectedModuleFilter}
-            isEditMode={isEditMode}
+            isEditMode={effectiveEditMode}
+            isAdmin={isAdmin}
             weeklyPlantHistory={appState.weeklyPlantHistory || {}}
             defaultFundo={appState.fundo}
             activeWeek={appState.activeWeek}
@@ -3276,7 +3358,7 @@ export default function App() {
           />
         )}
 
-        {currentView === 'table' && (
+        {isAdmin && effectiveView === 'table' && (
           <ConsolidatedTableView
             valvesData={appState.valves}
             currentColumns={appState.columns}
@@ -3289,7 +3371,7 @@ export default function App() {
             fechaAnterior={appState.fechaAnterior}
             growthRateBasis={appState.growthRateBasis}
             titleTable={appState.titleTable || DEFAULT_HEADER_METADATA.titleTable}
-            isEditMode={isEditMode}
+            isEditMode={effectiveEditMode}
             onUpdateTitleTable={(title) =>
               updateStateAndPersist((prev) => ({ ...prev, titleTable: title }))
             }
@@ -3312,19 +3394,20 @@ export default function App() {
           />
         )}
 
-        {currentView === 'shoots' && (
+        {isAdmin && effectiveView === 'shoots' && (
           <ShootsMatrixView
             valvesData={appState.valves}
             onUpdateShootDirect={handleUpdateShootValue}
           />
         )}
 
-        {currentView === 'basales' && (
+        {effectiveView === 'basales' && (
           <BasalesTrackingView
             basalesData={appState.seguimientoBasales || []}
             masterCatalog={masterCatalog}
             currentIndex={currentBasalIndex}
             selectedModuleFilter={selectedBasalModuleFilter}
+            isAdmin={isAdmin}
             fechaEvaluacion={appState.fechaEvaluacion}
             fechaAnterior={appState.fechaAnterior}
             growthRateBasis={appState.growthRateBasis}
@@ -3346,11 +3429,13 @@ export default function App() {
           />
         )}
 
+        {isAdmin && (
+          <>
         <ChartsSection
           valvesData={appState.valves}
           weeklyModuleData={appState.weeklyModuleData}
           titleCharts={appState.titleCharts || DEFAULT_HEADER_METADATA.titleCharts}
-          isEditMode={isEditMode}
+          isEditMode={effectiveEditMode}
           onUpdateTitleCharts={(title) =>
             updateStateAndPersist((prev) => ({ ...prev, titleCharts: title }))
           }
@@ -3485,43 +3570,49 @@ export default function App() {
             });
           }}
         />
+          </>
+        )}
       </div>
 
-      <NewMetricModal
-        open={modalMetricOpen}
-        onClose={() => setModalMetricOpen(false)}
-        onCreate={handleCreateCustomMetric}
-      />
+      {isAdmin && (
+        <>
+          <NewMetricModal
+            open={modalMetricOpen}
+            onClose={() => setModalMetricOpen(false)}
+            onCreate={handleCreateCustomMetric}
+          />
 
-      <NewColumnModal
-        open={modalColumnOpen}
-        onClose={() => setModalColumnOpen(false)}
-        onCreate={handleCreateCustomColumn}
-      />
+          <NewColumnModal
+            open={modalColumnOpen}
+            onClose={() => setModalColumnOpen(false)}
+            onCreate={handleCreateCustomColumn}
+          />
 
-      <FirebaseModal
-        open={modalFirebaseOpen}
-        firestoreOnline={firestoreOnline}
-        firestoreStatusText={firestoreStatusText}
-        initialApiKey={getActiveFirebaseApiKey()}
-        activeDocId={getEvaluationDocId(activeUser?.id || 'default')}
-        workspaceSummaries={workspaceSummaries}
-        isLoadingSummaries={isLoadingSummaries}
-        onRefreshSummaries={() => void refreshCloudSummaries()}
-        onExportConsolidatedExcel={() => void handleExportConsolidatedExcel()}
-        onClose={() => setModalFirebaseOpen(false)}
-        onForceSync={handleForceSyncToFirestore}
-        onForceReload={handleForceReloadFromFirestore}
-        onSaveSettings={handleSaveFirebaseSettings}
-      />
+          <FirebaseModal
+            open={modalFirebaseOpen}
+            firestoreOnline={firestoreOnline}
+            firestoreStatusText={firestoreStatusText}
+            initialApiKey={getActiveFirebaseApiKey()}
+            activeDocId={getEvaluationDocId(activeUser?.id || 'default')}
+            workspaceSummaries={workspaceSummaries}
+            isLoadingSummaries={isLoadingSummaries}
+            onRefreshSummaries={() => void refreshCloudSummaries()}
+            onExportConsolidatedExcel={() => void handleExportConsolidatedExcel()}
+            onClose={() => setModalFirebaseOpen(false)}
+            onForceSync={handleForceSyncToFirestore}
+            onForceReload={handleForceReloadFromFirestore}
+            onSaveSettings={handleSaveFirebaseSettings}
+          />
 
-      <MasterCatalogModal
-        open={modalCatalogOpen}
-        catalog={masterCatalog}
-        onClose={() => setModalCatalogOpen(false)}
-        onSaveCatalog={handleSaveMasterCatalog}
-        onNotify={notify}
-      />
+          <MasterCatalogModal
+            open={modalCatalogOpen}
+            catalog={masterCatalog}
+            onClose={() => setModalCatalogOpen(false)}
+            onSaveCatalog={handleSaveMasterCatalog}
+            onNotify={notify}
+          />
+        </>
+      )}
 
       <ActionDialogModal
         dialog={dialogRequest}
@@ -3533,6 +3624,7 @@ export default function App() {
         open={modalUserOpen}
         mandatory={!activeUser}
         activeUser={activeUser}
+        isAdmin={isAdmin}
         users={registeredUsers}
         isLoadingUsers={isLoadingUsers}
         workspaceSummaries={workspaceSummaries}
@@ -3542,6 +3634,16 @@ export default function App() {
         onSelectUser={(user) => void handleSwitchUser(user)}
         onCreateUser={(name) => void handleCreateAndSelectUser(name)}
         onExportConsolidatedExcel={() => void handleExportConsolidatedExcel()}
+        onOpenAdminModal={() => setModalAdminOpen(true)}
+      />
+
+      <AdminAccessModal
+        open={modalAdminOpen}
+        isAdmin={isAdmin}
+        onClose={() => setModalAdminOpen(false)}
+        onUnlock={handleUnlockAdmin}
+        onLock={handleLockAdmin}
+        onChangePin={handleChangeAdminPin}
       />
 
       <footer>
@@ -3550,8 +3652,9 @@ export default function App() {
           Fenología de Arándanos
         </p>
         <p style={{ marginTop: '4px' }}>
-          Página 100% editable: adapta títulos, módulos, válvulas, flujos y parámetros según tus
-          evaluaciones de campo.
+          {isAdmin
+            ? 'Modo Administradora: acceso total a reportería, descargas y configuración.'
+            : 'Modo Evaluadora: solo ingreso y envío de registros de campo.'}
         </p>
       </footer>
     </div>

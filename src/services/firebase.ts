@@ -23,7 +23,13 @@ import {
   type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { EVALUATOR_OPTIONS, STORAGE_KEY_APIKEY, STORAGE_KEY_USERS_LIST } from '../data/defaults';
+import {
+  DEFAULT_ADMIN_PIN,
+  EVALUATOR_OPTIONS,
+  STORAGE_KEY_ADMIN_PIN,
+  STORAGE_KEY_APIKEY,
+  STORAGE_KEY_USERS_LIST,
+} from '../data/defaults';
 import type {
   AppState,
   EvaluatorProfile,
@@ -196,6 +202,64 @@ export async function registerEvaluatorProfile(name: string): Promise<EvaluatorP
     }
   }
   return profile;
+}
+
+const ADMIN_CONFIG_DOC_ID = 'reiter_fenologia__config';
+
+export function getCachedAdminPin(): string {
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY_ADMIN_PIN);
+    if (saved && /^\d{4,8}$/.test(saved.trim())) {
+      return saved.trim();
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_ADMIN_PIN;
+}
+
+function saveCachedAdminPin(pin: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEY_ADMIN_PIN, pin.trim());
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchAdminPin(): Promise<string> {
+  const cached = getCachedAdminPin();
+  if (!firestoreDb) return cached;
+  try {
+    const docRef = doc(firestoreDb, 'evaluaciones', ADMIN_CONFIG_DOC_ID);
+    const snap = await getDocServerFirst(docRef);
+    if (snap.exists()) {
+      const data = snap.data() as { adminPin?: unknown };
+      if (typeof data.adminPin === 'string' && /^\d{4,8}$/.test(data.adminPin.trim())) {
+        const clean = data.adminPin.trim();
+        saveCachedAdminPin(clean);
+        return clean;
+      }
+    }
+  } catch {
+    // Use cached/default PIN if offline or unreachable
+  }
+  return cached;
+}
+
+export async function saveAdminPin(newPin: string): Promise<{ ok: boolean; error?: string }> {
+  const clean = newPin.trim();
+  if (!/^\d{4,8}$/.test(clean)) {
+    return { ok: false, error: 'El PIN debe tener entre 4 y 8 dígitos numéricos.' };
+  }
+  saveCachedAdminPin(clean);
+  if (!firestoreDb) return { ok: true };
+  try {
+    const docRef = doc(firestoreDb, 'evaluaciones', ADMIN_CONFIG_DOC_ID);
+    await setDoc(docRef, { adminPin: clean, updatedAt: serverTimestamp() }, { merge: true });
+    return { ok: true };
+  } catch {
+    return { ok: true };
+  }
 }
 
 export const DEFAULT_FIREBASE_CONFIG = {

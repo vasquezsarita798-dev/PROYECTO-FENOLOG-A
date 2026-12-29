@@ -15,6 +15,9 @@ export const STORAGE_KEY_CATALOG = 'reiter_master_catalog_v1';
 export const STORAGE_KEY_APIKEY = 'reiter_firebase_apikey';
 export const STORAGE_KEY_ACTIVE_USER = 'reiter_active_user_v1';
 export const STORAGE_KEY_USERS_LIST = 'reiter_users_registry_v1';
+export const STORAGE_KEY_ADMIN_PIN = 'reiter_admin_pin_v1';
+export const SESSION_KEY_ADMIN_MODE = 'reiter_admin_unlocked_v1';
+export const DEFAULT_ADMIN_PIN = '2026';
 
 export const VARIETY_OPTIONS = ['Arana', 'Breeze', 'Cascade', 'Rosita', 'Raymi'] as const;
 export const MODULE_OPTIONS = ['1', '2', '3', '4'] as const;

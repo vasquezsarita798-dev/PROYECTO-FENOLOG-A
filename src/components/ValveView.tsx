@@ -27,6 +27,7 @@ interface ValveViewProps {
   currentValveIndex: number;
   selectedModuleFilter: string;
   isEditMode: boolean;
+  isAdmin?: boolean;
   weeklyPlantHistory?: WeeklyPlantHistory;
   defaultFundo?: string;
   activeWeek: string;
@@ -70,6 +71,7 @@ export const ValveView: React.FC<ValveViewProps> = ({
   currentValveIndex,
   selectedModuleFilter,
   isEditMode,
+  isAdmin = true,
   weeklyPlantHistory = {},
   defaultFundo = '',
   activeWeek,
@@ -157,20 +159,22 @@ export const ValveView: React.FC<ValveViewProps> = ({
             </span>
           )}
           <span>Cada válvula registra 3 plantas y sus 3 flujos (5 brotes cada uno).</span>
-          <button
-            className="btn btn-sm btn-secondary"
-            style={{
-              whiteSpace: 'nowrap',
-              color: '#b45309',
-              borderColor: '#f59e0b',
-              background: '#fffbeb',
-              fontWeight: 700,
-            }}
-            onClick={onClearAllValvesForNewDay}
-            title="Guarda el historial semanal y limpia las válvulas actuales para iniciar una nueva jornada"
-          >
-            <i className="fa-solid fa-broom" /> Nueva Jornada
-          </button>
+          {isAdmin && (
+            <button
+              className="btn btn-sm btn-secondary"
+              style={{
+                whiteSpace: 'nowrap',
+                color: '#b45309',
+                borderColor: '#f59e0b',
+                background: '#fffbeb',
+                fontWeight: 700,
+              }}
+              onClick={onClearAllValvesForNewDay}
+              title="Guarda el historial semanal y limpia las válvulas actuales para iniciar una nueva jornada"
+            >
+              <i className="fa-solid fa-broom" /> Nueva Jornada
+            </button>
+          )}
         </div>
       </div>
 
@@ -246,16 +250,18 @@ export const ValveView: React.FC<ValveViewProps> = ({
               >
                 Mód. {valve.modulo} · Turno {resolveValveTurno(valve, masterCatalog)}
               </span>
-              <span
-                className="valve-tab-del"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteValve(idx);
-                }}
-                title="Eliminar válvula"
-              >
-                &times;
-              </span>
+              {isAdmin && (
+                <span
+                  className="valve-tab-del"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteValve(idx);
+                  }}
+                  title="Eliminar válvula"
+                >
+                  &times;
+                </span>
+              )}
             </div>
           );
         })}
@@ -395,22 +401,26 @@ export const ValveView: React.FC<ValveViewProps> = ({
                 : ''}
             </span>
           )}
-          <button className="btn btn-sm btn-secondary" onClick={onAddPlantToValve}>
-            <i className="fa-solid fa-plus" /> Agregar Planta a esta Válvula
-          </button>
-          <button
-            className="btn btn-sm btn-secondary"
-            onClick={onResetCurrentValveToZero}
-            title="Dejar vacíos todos los espacios de esta válvula"
-          >
-            <i className="fa-solid fa-eraser" /> Vaciar Ficha
-          </button>
-          <button
-            className="btn btn-sm btn-danger"
-            onClick={() => onDeleteValve(currentValveIndex)}
-          >
-            <i className="fa-solid fa-trash" /> Eliminar Válvula
-          </button>
+          {isAdmin && (
+            <>
+              <button className="btn btn-sm btn-secondary" onClick={onAddPlantToValve}>
+                <i className="fa-solid fa-plus" /> Agregar Planta a esta Válvula
+              </button>
+              <button
+                className="btn btn-sm btn-secondary"
+                onClick={onResetCurrentValveToZero}
+                title="Dejar vacíos todos los espacios de esta válvula"
+              >
+                <i className="fa-solid fa-eraser" /> Vaciar Ficha
+              </button>
+              <button
+                className="btn btn-sm btn-danger"
+                onClick={() => onDeleteValve(currentValveIndex)}
+              >
+                <i className="fa-solid fa-trash" /> Eliminar Válvula
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -534,13 +544,15 @@ export const ValveView: React.FC<ValveViewProps> = ({
                   >
                     Tasa: <b>{tasaCrec}</b> cm/d
                   </span>
-                  <button
-                    className="action-icon-btn"
-                    onClick={() => onDeletePlantFromValve(pIdx)}
-                    title="Eliminar planta"
-                  >
-                    <i className="fa-solid fa-trash" />
-                  </button>
+                  {isAdmin && (
+                    <button
+                      className="action-icon-btn"
+                      onClick={() => onDeletePlantFromValve(pIdx)}
+                      title="Eliminar planta"
+                    >
+                      <i className="fa-solid fa-trash" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1142,13 +1154,15 @@ export const ValveView: React.FC<ValveViewProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <button
-              className="btn btn-secondary"
-              onClick={onResetCurrentValveToZero}
-              title="Dejar vacíos todos los espacios de la válvula actual"
-            >
-              <i className="fa-solid fa-eraser" /> Vaciar esta Ficha
-            </button>
+            {isAdmin && (
+              <button
+                className="btn btn-secondary"
+                onClick={onResetCurrentValveToZero}
+                title="Dejar vacíos todos los espacios de la válvula actual"
+              >
+                <i className="fa-solid fa-eraser" /> Vaciar esta Ficha
+              </button>
+            )}
             <button
               className="btn btn-success"
               onClick={onSubmitAndNextValve}

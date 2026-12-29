@@ -948,6 +948,7 @@ interface EvaluatorProfileModalProps {
   open: boolean;
   mandatory: boolean;
   activeUser: EvaluatorProfile | null;
+  isAdmin: boolean;
   users: EvaluatorProfile[];
   isLoadingUsers: boolean;
   workspaceSummaries: CloudWorkspaceSummary[];
@@ -957,12 +958,14 @@ interface EvaluatorProfileModalProps {
   onSelectUser: (user: EvaluatorProfile) => void;
   onCreateUser: (name: string) => void;
   onExportConsolidatedExcel: () => void;
+  onOpenAdminModal: () => void;
 }
 
 export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
   open,
   mandatory,
   activeUser,
+  isAdmin,
   users,
   isLoadingUsers,
   workspaceSummaries,
@@ -972,6 +975,7 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
   onSelectUser,
   onCreateUser,
   onExportConsolidatedExcel,
+  onOpenAdminModal,
 }) => {
   const [newName, setNewName] = useState('');
 
@@ -992,8 +996,8 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
       <div className="modal-content" style={{ maxWidth: '540px' }}>
         <div className="modal-header">
           <div className="modal-title">
-            <i className="fa-solid fa-user-shield" style={{ color: 'var(--primary)' }} /> Usuario
-            Independiente de Evaluadora
+            <i className="fa-solid fa-user-shield" style={{ color: 'var(--primary)' }} />{' '}
+            {isAdmin ? 'Usuario Independiente de Evaluadora' : 'Selecciona tu Nombre de Evaluadora'}
           </div>
           {!mandatory && (
             <button
@@ -1017,35 +1021,46 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
               lineHeight: 1.45,
             }}
           >
-            Cada evaluadora trabaja en su <b>propio espacio independiente</b> en Cloud Firestore.
-            Para ver o juntar lo que subieron todas las evaluadoras en un solo archivo, usa el
-            botón verde <b>Excel Consolidado</b>.
+            {isAdmin ? (
+              <>
+                Cada evaluadora trabaja en su <b>propio espacio independiente</b> en Cloud
+                Firestore. Para ver o juntar lo que subieron todas las evaluadoras en un solo
+                archivo, usa el botón verde <b>Excel Consolidado</b>.
+              </>
+            ) : (
+              <>
+                Elige tu nombre para ingresar al formulario de campo. Solo verás y registrarás{' '}
+                <b>tus propios datos</b>.
+              </>
+            )}
           </div>
 
-          <div className="form-group">
-            <label>Crear nuevo usuario (Nombre de Evaluadora):</label>
-            <div style={{ display: 'flex', gap: '8px' }}>
-              <input
-                type="text"
-                className="form-input"
-                style={{ flex: 1 }}
-                placeholder="Otro nombre de evaluadora..."
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleCreate();
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleCreate}
-                disabled={!newName.trim()}
-              >
-                <i className="fa-solid fa-user-plus" /> Crear y Entrar
-              </button>
+          {isAdmin && (
+            <div className="form-group">
+              <label>Crear nuevo usuario (Nombre de Evaluadora):</label>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <input
+                  type="text"
+                  className="form-input"
+                  style={{ flex: 1 }}
+                  placeholder="Otro nombre de evaluadora..."
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleCreate();
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleCreate}
+                  disabled={!newName.trim()}
+                >
+                  <i className="fa-solid fa-user-plus" /> Crear y Entrar
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="form-group">
             <div
@@ -1058,37 +1073,40 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
               }}
             >
               <label style={{ marginBottom: 0 }}>
-                Seleccionar usuario existente {isLoadingUsers ? '(cargando...)' : ''}:
+                {isAdmin ? 'Seleccionar usuario existente' : 'Tu usuario'}{' '}
+                {isLoadingUsers ? '(cargando...)' : ''}:
               </label>
-              <button
-                type="button"
-                className="btn btn-sm btn-secondary"
-                onClick={onRefreshSummaries}
-                disabled={isLoadingSummaries}
-                title="Consultar qué evaluadoras tienen datos guardados en la nube"
-              >
-                <i className="fa-solid fa-rotate" />{' '}
-                {isLoadingSummaries ? 'Actualizando...' : 'Ver BD en nube'}
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={onRefreshSummaries}
+                  disabled={isLoadingSummaries}
+                  title="Consultar qué evaluadoras tienen datos guardados en la nube"
+                >
+                  <i className="fa-solid fa-rotate" />{' '}
+                  {isLoadingSummaries ? 'Actualizando...' : 'Ver BD en nube'}
+                </button>
+              )}
             </div>
             <div
               style={{
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '6px',
-                maxHeight: '220px',
+                maxHeight: '260px',
                 overflowY: 'auto',
               }}
             >
               {users.length === 0 ? (
                 <div style={{ fontSize: '0.82rem', color: '#64748b', padding: '6px 0' }}>
-                  Aún no hay evaluadoras creadas. Crea tu usuario arriba para comenzar.
+                  Aún no hay evaluadoras registradas.
                 </div>
               ) : (
                 users.map((u) => {
                   const isActive = activeUser?.id === u.id;
-                  const summary = summaryByUserId.get(u.id);
-                  const countText = formatCloudSummaryCount(summary);
+                  const summary = isAdmin ? summaryByUserId.get(u.id) : undefined;
+                  const countText = isAdmin ? formatCloudSummaryCount(summary) : '';
                   return (
                     <button
                       key={u.id}
@@ -1111,41 +1129,50 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
                           opacity: isActive ? 0.95 : 0.8,
                         }}
                       >
-                        {countText ? `${countText}${isActive ? ' · ACTIVO' : ''}` : isActive ? 'ACTIVO' : ''}
+                        {countText
+                          ? `${countText}${isActive ? ' · ACTIVO' : ''}`
+                          : isActive
+                            ? 'ACTIVO'
+                            : ''}
                       </span>
                     </button>
                   );
                 })
               )}
 
-              {(() => {
-                const defSummary = summaryByUserId.get('default');
-                const defCount = formatCloudSummaryCount(defSummary);
-                const isDefActive = activeUser?.id === 'default';
-                return (
-                  <button
-                    type="button"
-                    className={`btn ${isDefActive ? 'btn-primary' : 'btn-secondary'}`}
-                    style={{
-                      justifyContent: 'space-between',
-                      width: '100%',
-                      padding: '8px 12px',
-                      marginTop: '4px',
-                      borderStyle: 'dashed',
-                    }}
-                    onClick={() =>
-                      onSelectUser({ id: 'default', name: 'Espacio General (Anterior)' })
-                    }
-                  >
-                    <span>
-                      <i className="fa-solid fa-database" /> Espacio General (Anterior)
-                    </span>
-                    <span style={{ fontSize: '0.74rem', fontWeight: 700 }}>
-                      {defCount ? `${defCount}${isDefActive ? ' · ACTIVO' : ''}` : isDefActive ? 'ACTIVO' : ''}
-                    </span>
-                  </button>
-                );
-              })()}
+              {isAdmin &&
+                (() => {
+                  const defSummary = summaryByUserId.get('default');
+                  const defCount = formatCloudSummaryCount(defSummary);
+                  const isDefActive = activeUser?.id === 'default';
+                  return (
+                    <button
+                      type="button"
+                      className={`btn ${isDefActive ? 'btn-primary' : 'btn-secondary'}`}
+                      style={{
+                        justifyContent: 'space-between',
+                        width: '100%',
+                        padding: '8px 12px',
+                        marginTop: '4px',
+                        borderStyle: 'dashed',
+                      }}
+                      onClick={() =>
+                        onSelectUser({ id: 'default', name: 'Espacio General (Anterior)' })
+                      }
+                    >
+                      <span>
+                        <i className="fa-solid fa-database" /> Espacio General (Anterior)
+                      </span>
+                      <span style={{ fontSize: '0.74rem', fontWeight: 700 }}>
+                        {defCount
+                          ? `${defCount}${isDefActive ? ' · ACTIVO' : ''}`
+                          : isDefActive
+                            ? 'ACTIVO'
+                            : ''}
+                      </span>
+                    </button>
+                  );
+                })()}
             </div>
           </div>
 
@@ -1160,15 +1187,310 @@ export const EvaluatorProfileModal: React.FC<EvaluatorProfileModalProps> = ({
               flexWrap: 'wrap',
             }}
           >
-            <button
-              type="button"
-              className="btn btn-success"
-              style={{ width: '100%', justifyContent: 'center' }}
-              onClick={onExportConsolidatedExcel}
-            >
-              <i className="fa-solid fa-users" /> Descargar Excel Consolidado (Todas las Evaluadoras)
-            </button>
+            {isAdmin ? (
+              <button
+                type="button"
+                className="btn btn-success"
+                style={{ width: '100%', justifyContent: 'center' }}
+                onClick={onExportConsolidatedExcel}
+              >
+                <i className="fa-solid fa-users" /> Descargar Excel Consolidado (Todas las Evaluadoras)
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ width: '100%', justifyContent: 'center' }}
+                onClick={onOpenAdminModal}
+              >
+                <i className="fa-solid fa-lock" /> Acceso Administradora (PIN)
+              </button>
+            )}
           </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface AdminAccessModalProps {
+  open: boolean;
+  isAdmin: boolean;
+  onClose: () => void;
+  onUnlock: (pin: string) => Promise<boolean>;
+  onLock: () => void;
+  onChangePin: (newPin: string) => Promise<{ ok: boolean; error?: string }>;
+}
+
+export const AdminAccessModal: React.FC<AdminAccessModalProps> = ({
+  open,
+  isAdmin,
+  onClose,
+  onUnlock,
+  onLock,
+  onChangePin,
+}) => {
+  const [pinInput, setPinInput] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setPinInput('');
+      setNewPin('');
+      setConfirmPin('');
+      setErrorMsg(null);
+      setSuccessMsg(null);
+      setBusy(false);
+    }
+  }, [open, isAdmin]);
+
+  if (!open) return null;
+
+  const handleSubmitUnlock = async () => {
+    if (!pinInput.trim()) {
+      setErrorMsg('Ingresa el PIN de administradora.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    const ok = await onUnlock(pinInput.trim());
+    setBusy(false);
+    if (!ok) {
+      setErrorMsg('PIN incorrecto. Intenta nuevamente.');
+      setPinInput('');
+    }
+  };
+
+  const handleSubmitChangePin = async () => {
+    const clean = newPin.trim();
+    if (!/^\d{4,8}$/.test(clean)) {
+      setErrorMsg('El nuevo PIN debe tener entre 4 y 8 dígitos.');
+      return;
+    }
+    if (clean !== confirmPin.trim()) {
+      setErrorMsg('Los dos campos del PIN no coinciden.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const res = await onChangePin(clean);
+    setBusy(false);
+    if (res.ok) {
+      setSuccessMsg('PIN de administradora actualizado correctamente.');
+      setNewPin('');
+      setConfirmPin('');
+    } else {
+      setErrorMsg(res.error || 'No se pudo actualizar el PIN.');
+    }
+  };
+
+  return (
+    <div className="modal-overlay active" id="modalAdminAccess">
+      <div className="modal-content" style={{ maxWidth: '420px' }}>
+        <div className="modal-header">
+          <div className="modal-title">
+            <i
+              className={`fa-solid ${isAdmin ? 'fa-lock-open' : 'fa-lock'}`}
+              style={{ color: isAdmin ? '#059669' : '#0f172a' }}
+            />{' '}
+            {isAdmin ? 'Panel de Administradora' : 'Acceso Administradora'}
+          </div>
+          <button
+            style={{ border: 'none', background: 'none', fontSize: '1.2rem', cursor: 'pointer' }}
+            onClick={onClose}
+          >
+            &times;
+          </button>
+        </div>
+
+        <div className="modal-body">
+          {!isAdmin ? (
+            <>
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                  fontSize: '0.84rem',
+                  color: '#334155',
+                  lineHeight: 1.45,
+                }}
+              >
+                Ingresa el <b>PIN de administradora</b> para ver reportería, gráficos, consolidado
+                de todas las evaluadoras y herramientas de edición.
+              </div>
+
+              <div className="form-group">
+                <label>PIN de Administradora:</label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  className="form-input"
+                  placeholder="Ingresa el PIN"
+                  autoFocus
+                  value={pinInput}
+                  onChange={(e) => {
+                    setPinInput(e.target.value.replace(/\D+/g, '').slice(0, 8));
+                    setErrorMsg(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleSubmitUnlock();
+                  }}
+                />
+              </div>
+
+              {errorMsg && (
+                <div
+                  style={{
+                    color: '#991b1b',
+                    background: '#fee2e2',
+                    border: '1px solid #fca5a5',
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    fontSize: '0.82rem',
+                    fontWeight: 700,
+                  }}
+                >
+                  {errorMsg}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button type="button" className="btn btn-secondary" onClick={onClose}>
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => void handleSubmitUnlock()}
+                >
+                  <i className="fa-solid fa-lock-open" /> {busy ? 'Verificando...' : 'Ingresar'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div
+                style={{
+                  background: '#ecfdf5',
+                  border: '1px solid #86efac',
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                  fontSize: '0.84rem',
+                  color: '#166534',
+                  lineHeight: 1.45,
+                }}
+              >
+                Tienes acceso total a reportería, descargas de Excel, cambio de evaluadora,
+                catálogo y configuración. Al cerrar esta pestaña, la app volverá automáticamente a
+                <b> Modo Evaluadora</b>.
+              </div>
+
+              <div
+                style={{
+                  borderTop: '1px dashed #cbd5e1',
+                  paddingTop: '12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <label style={{ fontWeight: 700, fontSize: '0.84rem', color: '#334155' }}>
+                  Cambiar PIN de Administradora (4 a 8 dígitos):
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  className="form-input"
+                  placeholder="Nuevo PIN"
+                  value={newPin}
+                  onChange={(e) => {
+                    setNewPin(e.target.value.replace(/\D+/g, '').slice(0, 8));
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  className="form-input"
+                  placeholder="Confirmar nuevo PIN"
+                  value={confirmPin}
+                  onChange={(e) => {
+                    setConfirmPin(e.target.value.replace(/\D+/g, '').slice(0, 8));
+                    setErrorMsg(null);
+                    setSuccessMsg(null);
+                  }}
+                />
+
+                {errorMsg && (
+                  <div
+                    style={{
+                      color: '#991b1b',
+                      background: '#fee2e2',
+                      border: '1px solid #fca5a5',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      fontSize: '0.82rem',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {errorMsg}
+                  </div>
+                )}
+
+                {successMsg && (
+                  <div
+                    style={{
+                      color: '#166534',
+                      background: '#dcfce7',
+                      border: '1px solid #86efac',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      fontSize: '0.82rem',
+                      fontWeight: 700,
+                    }}
+                  >
+                    {successMsg}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ width: '100%', justifyContent: 'center' }}
+                  disabled={busy || !newPin || !confirmPin}
+                  onClick={() => void handleSubmitChangePin()}
+                >
+                  <i className="fa-solid fa-key" /> Guardar Nuevo PIN
+                </button>
+              </div>
+
+              <div
+                style={{
+                  borderTop: '1px dashed #cbd5e1',
+                  paddingTop: '12px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                }}
+              >
+                <button type="button" className="btn btn-secondary" onClick={onClose}>
+                  Cerrar
+                </button>
+                <button type="button" className="btn btn-danger" onClick={onLock}>
+                  <i className="fa-solid fa-lock" /> Bloquear y Volver a Evaluadora
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>
