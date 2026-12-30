@@ -143,7 +143,6 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
         </div>
       </div>
 
-      {isAdmin && (
       <div className="week-control-bar">
         <label>
           <i className="fa-solid fa-calendar-week" /> Semana:
@@ -257,25 +256,26 @@ export const HeaderSection: React.FC<HeaderSectionProps> = ({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
-          <label style={{ fontSize: '0.78rem' }}>
-            <i className="fa-solid fa-bolt" /> Base Tasa:
-          </label>
-          <select
-            className="week-select"
-            style={{ padding: '4px 8px', fontSize: '0.8rem' }}
-            value={growthRateBasis}
-            onChange={(e) => onUpdateGrowthRateBasis(e.target.value as GrowthRateBasis)}
-            title="Elige qué flujo usar para el cálculo principal de la Tasa de Crecimiento: (Prom. Actual - Prom. Anterior) / Días"
-          >
-            <option value="global">Global (3 Flujos)</option>
-            <option value="flujo1">1er Flujo</option>
-            <option value="flujo2">2do Flujo</option>
-            <option value="flujo3">3er Flujo</option>
-          </select>
-        </div>
+        {isAdmin && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
+            <label style={{ fontSize: '0.78rem' }}>
+              <i className="fa-solid fa-bolt" /> Base Tasa:
+            </label>
+            <select
+              className="week-select"
+              style={{ padding: '4px 8px', fontSize: '0.8rem' }}
+              value={growthRateBasis}
+              onChange={(e) => onUpdateGrowthRateBasis(e.target.value as GrowthRateBasis)}
+              title="Elige qué flujo usar para el cálculo principal de la Tasa de Crecimiento: (Prom. Actual - Prom. Anterior) / Días"
+            >
+              <option value="global">Global (3 Flujos)</option>
+              <option value="flujo1">1er Flujo</option>
+              <option value="flujo2">2do Flujo</option>
+              <option value="flujo3">3er Flujo</option>
+            </select>
+          </div>
+        )}
       </div>
-      )}
 
       <div className="report-metadata-grid" id="metadataGrid">
         <div className="meta-item">
