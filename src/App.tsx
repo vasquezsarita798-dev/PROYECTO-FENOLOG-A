@@ -237,6 +237,100 @@ function loadInitialMasterCatalog(): MasterCatalogItem[] {
   return JSON.parse(JSON.stringify(DEFAULT_MASTER_CATALOG));
 }
 
+function findPreferredOpenValveIndex(valves: ValveData[]): number {
+  for (let i = valves.length - 1; i >= 0; i--) {
+    if (!valves[i].submittedAt && !hasValveInputData(valves[i])) return i;
+  }
+  for (let i = valves.length - 1; i >= 0; i--) {
+    if (!valves[i].submittedAt) return i;
+  }
+  return -1;
+}
+
+function findPreferredOpenBasalIndex(list: BasalTrackingEntry[]): number {
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (!list[i].submittedAt && !hasBasalEntryInputData(list[i])) return i;
+  }
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (!list[i].submittedAt) return i;
+  }
+  return -1;
+}
+
+function createNextBlankValve(
+  existingValves: ValveData[],
+  catalog: MasterCatalogItem[],
+  userTag: string,
+  defaultFundo: string,
+  defaultEvaluador: string,
+  nowMs = Date.now(),
+): ValveData {
+  const refValve = existingValves[existingValves.length - 1];
+  const maxNum = existingValves.reduce((max, v) => {
+    const n = parseInt(normalizeValveNumber(v.nombre), 10);
+    return !Number.isNaN(n) && n > max ? n : max;
+  }, 0);
+  const nextNum = maxNum + 1;
+  const nextValveNum = nextNum < 10 ? `0${nextNum}` : `${nextNum}`;
+  const nextMod = refValve?.modulo || '1';
+  const catalogMatch = getAutoCatalogMatch(catalog, nextMod, nextValveNum);
+  const nextTurno = catalogMatch?.turno
+    ? normalizeTurnoNumber(catalogMatch.turno)
+    : refValve?.turno !== undefined
+      ? refValve.turno
+      : refValve
+        ? resolveValveTurno(refValve, catalog)
+        : '1';
+  const nextVariedad = normalizeVarietyOption(catalogMatch?.variedad || refValve?.variedad);
+
+  return {
+    id: `V-${userTag}-${nextValveNum}-${nowMs}-${Math.floor(Math.random() * 1000)}`,
+    nombre: nextValveNum,
+    modulo: nextMod,
+    turno: nextTurno,
+    fundo: refValve?.fundo || defaultFundo || 'San Antonio',
+    variedad: nextVariedad,
+    evaluador: defaultEvaluador || '',
+    updatedAt: nowMs,
+    plantas: [createZeroPlant(1), createZeroPlant(2), createZeroPlant(3)],
+  };
+}
+
+function createNextBlankBasal(
+  existingList: BasalTrackingEntry[],
+  catalog: MasterCatalogItem[],
+  userTag: string,
+  defaultFundo: string,
+  defaultEvaluador: string,
+  nowMs = Date.now(),
+): BasalTrackingEntry {
+  const refEntry = existingList[existingList.length - 1];
+  const maxNum = existingList.reduce((max, b) => {
+    const n = parseInt(normalizeValveNumber(b.valvula), 10);
+    return !Number.isNaN(n) && n > max ? n : max;
+  }, 0);
+  const nextNum = maxNum + 1;
+  const nextValveNum = nextNum < 10 ? `0${nextNum}` : `${nextNum}`;
+  const nextMod = refEntry?.modulo || '1';
+  const catalogMatch = getAutoCatalogMatch(catalog, nextMod, nextValveNum);
+  const nextTurno = catalogMatch?.turno
+    ? normalizeTurnoNumber(catalogMatch.turno)
+    : refEntry?.turno || '1';
+  const nextVariedad = normalizeVarietyOption(catalogMatch?.variedad || refEntry?.variedad);
+
+  const entry = createZeroBasalEntry(
+    `B-${userTag}-${nextValveNum}-${nowMs}-${Math.floor(Math.random() * 1000)}`,
+    refEntry?.fundo || defaultFundo || DEFAULT_HEADER_METADATA.fundo,
+    defaultEvaluador || '',
+    nextValveNum,
+    nextMod,
+    nextTurno,
+    nextVariedad,
+  );
+  entry.updatedAt = nowMs;
+  return entry;
+}
+
 function buildInitialAppState(
   catalog: MasterCatalogItem[],
   user?: EvaluatorProfile | null,
@@ -503,11 +597,6 @@ export default function App() {
     buildInitialAppState(masterCatalog, loadInitialActiveUser()),
   );
 
-  const [currentValveIndex, setCurrentValveIndex] = useState<number>(0);
-  const [selectedModuleFilter, setSelectedModuleFilter] = useState<string>('ALL');
-  const [currentBasalIndex, setCurrentBasalIndex] = useState<number>(0);
-  const [selectedBasalModuleFilter, setSelectedBasalModuleFilter] = useState<string>('ALL');
-  const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [isAdmin, setIsAdmin] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem(SESSION_KEY_ADMIN_MODE) === 'true';
@@ -515,6 +604,19 @@ export default function App() {
       return false;
     }
   });
+  const [currentValveIndex, setCurrentValveIndex] = useState<number>(() => {
+    if (isAdmin) return 0;
+    const openIdx = findPreferredOpenValveIndex(appState.valves);
+    return openIdx !== -1 ? openIdx : 0;
+  });
+  const [selectedModuleFilter, setSelectedModuleFilter] = useState<string>('ALL');
+  const [currentBasalIndex, setCurrentBasalIndex] = useState<number>(() => {
+    if (isAdmin) return 0;
+    const openIdx = findPreferredOpenBasalIndex(appState.seguimientoBasales || []);
+    return openIdx !== -1 ? openIdx : 0;
+  });
+  const [selectedBasalModuleFilter, setSelectedBasalModuleFilter] = useState<string>('ALL');
+  const [isEditMode, setIsEditMode] = useState<boolean>(false);
   const [modalAdminOpen, setModalAdminOpen] = useState<boolean>(false);
   const [currentView, setCurrentView] = useState<ViewMode>('valve');
   const [showAgronomiaSection, setShowAgronomiaSection] = useState<boolean>(true);
@@ -570,6 +672,9 @@ export default function App() {
   currentValveIndexRef.current = currentValveIndex;
   const currentBasalIndexRef = useRef<number>(currentBasalIndex);
   currentBasalIndexRef.current = currentBasalIndex;
+  const isAdminRef = useRef<boolean>(isAdmin);
+  isAdminRef.current = isAdmin;
+  const autoPositionedUserRef = useRef<string | null>(null);
 
   const syncPendingQueueToStorage = useCallback((userId: string) => {
     const queue: PendingSyncQueue = {
@@ -1040,8 +1145,91 @@ export default function App() {
       const needsValvesArrayHeal = Object.values(remote.valvesById || {}).some(
         (v) => v && v.id && !remoteDeletedValves.has(v.id) && !remoteValvesArrIds.has(v.id) && hasValveInputData(v),
       );
+      const prevSelectedValveId = latestStateRef.current.valves[currentValveIndexRef.current]?.id;
+      const prevSelectedBasalId = (latestStateRef.current.seguimientoBasales || [])[
+        currentBasalIndexRef.current
+      ]?.id;
+
       setAppState((prev) => {
-        const merged = buildMergedState(prev, remote, force);
+        let merged = buildMergedState(prev, remote, force);
+        const shouldAutoPositionForEvaluator =
+          !isAdminRef.current &&
+          force &&
+          autoPositionedUserRef.current !== userId;
+
+        let targetValveIdx = prevSelectedValveId
+          ? merged.valves.findIndex((v) => v.id === prevSelectedValveId)
+          : -1;
+        let targetBasalIdx = prevSelectedBasalId
+          ? (merged.seguimientoBasales || []).findIndex((b) => b.id === prevSelectedBasalId)
+          : -1;
+
+        if (shouldAutoPositionForEvaluator) {
+          autoPositionedUserRef.current = userId;
+          const nowMs = Date.now();
+          let openValveIdx = findPreferredOpenValveIndex(merged.valves);
+          if (openValveIdx === -1) {
+            const blankValve = createNextBlankValve(
+              merged.valves,
+              masterCatalogRef.current,
+              userId,
+              merged.fundo,
+              merged.evaluador || activeUserRef.current?.name || '',
+              nowMs,
+            );
+            merged = {
+              ...merged,
+              valves: [...merged.valves, blankValve],
+            };
+            openValveIdx = merged.valves.length - 1;
+          }
+          targetValveIdx = openValveIdx;
+          const openValve = merged.valves[openValveIdx];
+          if (openValve) {
+            merged = {
+              ...merged,
+              modulo: openValve.modulo,
+              turno:
+                openValve.turno !== undefined
+                  ? openValve.turno
+                  : resolveValveTurno(openValve, masterCatalogRef.current),
+              valvula: openValve.nombre,
+              variedad: normalizeVarietyOption(openValve.variedad),
+            };
+          }
+
+          const currentBasales = merged.seguimientoBasales || [];
+          let openBasalIdx = findPreferredOpenBasalIndex(currentBasales);
+          if (openBasalIdx === -1) {
+            const blankBasal = createNextBlankBasal(
+              currentBasales,
+              masterCatalogRef.current,
+              userId,
+              merged.fundo,
+              merged.evaluador || activeUserRef.current?.name || '',
+              nowMs,
+            );
+            const nextBasales = [...currentBasales, blankBasal];
+            merged = {
+              ...merged,
+              seguimientoBasales: nextBasales,
+            };
+            openBasalIdx = nextBasales.length - 1;
+          }
+          targetBasalIdx = openBasalIdx;
+        }
+
+        if (targetValveIdx !== -1 && targetValveIdx !== currentValveIndexRef.current) {
+          currentValveIndexRef.current = targetValveIdx;
+          const nextVIdx = targetValveIdx;
+          queueMicrotask(() => setCurrentValveIndex(nextVIdx));
+        }
+        if (targetBasalIdx !== -1 && targetBasalIdx !== currentBasalIndexRef.current) {
+          currentBasalIndexRef.current = targetBasalIdx;
+          const nextBIdx = targetBasalIdx;
+          queueMicrotask(() => setCurrentBasalIndex(nextBIdx));
+        }
+
         try {
           localStorage.setItem(getStateStorageKey(userId), JSON.stringify(merged));
         } catch {
@@ -1410,7 +1598,7 @@ export default function App() {
         };
         dirtyValveIdsRef.current.add(newValve.id);
 
-        const nextIdx = appState.valves.length;
+        const nextIdx = latestStateRef.current.valves.length;
         updateStateAndPersist(
           (prev) => ({
             ...prev,
@@ -1422,6 +1610,7 @@ export default function App() {
           }),
           true,
         );
+        currentValveIndexRef.current = nextIdx;
         setCurrentValveIndex(nextIdx);
         if (match?.variedad && variedad === match.variedad) {
           notify(
@@ -1744,7 +1933,6 @@ export default function App() {
       };
 
       dirtyValveIdsRef.current.add(currValve.id);
-      dirtyValveIdsRef.current.add(newValve.id);
 
       const nextValves = [...updatedExistingValves, newValve];
       const nextIdx = nextValves.length - 1;
@@ -1781,8 +1969,14 @@ export default function App() {
         kpis: updatedKpis,
       };
 
+      autoPositionedUserRef.current = userTag;
+      latestStateRef.current = nextState;
+      currentValveIndexRef.current = nextIdx;
       setAppState(nextState);
       setCurrentValveIndex(nextIdx);
+      if (selectedModuleFilter !== 'ALL' && selectedModuleFilter !== nextMod) {
+        setSelectedModuleFilter('ALL');
+      }
       const res = await persistStateImmediately(nextState, false);
 
       if (res.ok && !res.queued) {
@@ -2166,7 +2360,6 @@ export default function App() {
       nextEntry.updatedAt = nowMs;
 
       dirtyBasalIdsRef.current.add(currEntry.id);
-      dirtyBasalIdsRef.current.add(nextEntry.id);
 
       const nextList = [...updatedExisting, nextEntry];
       const nextIdx = nextList.length - 1;
@@ -2175,8 +2368,14 @@ export default function App() {
         seguimientoBasales: nextList,
       };
 
+      autoPositionedUserRef.current = userTag;
+      latestStateRef.current = nextState;
+      currentBasalIndexRef.current = nextIdx;
       setAppState(nextState);
       setCurrentBasalIndex(nextIdx);
+      if (selectedBasalModuleFilter !== 'ALL' && selectedBasalModuleFilter !== nextMod) {
+        setSelectedBasalModuleFilter('ALL');
+      }
       const res = await persistStateImmediately(nextState, false);
 
       if (res.ok && !res.queued) {
@@ -2727,11 +2926,37 @@ export default function App() {
     }
 
     const nextState = buildInitialAppState(masterCatalogRef.current, user, latestStateRef.current);
+    let initialValveIdx = 0;
+    let initialBasalIdx = 0;
+    if (!isAdminRef.current) {
+      const openValveIdx = findPreferredOpenValveIndex(nextState.valves);
+      if (openValveIdx !== -1) initialValveIdx = openValveIdx;
+      const openBasalIdx = findPreferredOpenBasalIndex(nextState.seguimientoBasales || []);
+      if (openBasalIdx !== -1) initialBasalIdx = openBasalIdx;
+    }
+    const initV = nextState.valves[initialValveIdx];
+    const syncedNextState = initV
+      ? {
+          ...nextState,
+          modulo: initV.modulo,
+          turno:
+            initV.turno !== undefined
+              ? initV.turno
+              : resolveValveTurno(initV, masterCatalogRef.current),
+          valvula: initV.nombre,
+          variedad: normalizeVarietyOption(initV.variedad),
+        }
+      : nextState;
+
+    autoPositionedUserRef.current = null;
+    latestStateRef.current = syncedNextState;
+    currentValveIndexRef.current = initialValveIdx;
+    currentBasalIndexRef.current = initialBasalIdx;
     setActiveUser(user);
-    setAppState(nextState);
-    setCurrentValveIndex(0);
+    setAppState(syncedNextState);
+    setCurrentValveIndex(initialValveIdx);
     setSelectedModuleFilter('ALL');
-    setCurrentBasalIndex(0);
+    setCurrentBasalIndex(initialBasalIdx);
     setSelectedBasalModuleFilter('ALL');
     setLastSubmissionNotice(null);
     setLastBasalSubmissionNotice(null);

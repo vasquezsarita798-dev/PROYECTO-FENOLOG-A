@@ -488,15 +488,33 @@ export const ValveView: React.FC<ValveViewProps> = ({
             toNumericValue(plant.cant_flujo2, 0) +
             toNumericValue(plant.cant_flujo3, 0);
 
-          const displayPrevF1 =
-            plant.prev_long_f1 !== undefined ? plant.prev_long_f1 : hasPrevF1 ? prevF1 : '';
-          const displayPrevF2 =
-            plant.prev_long_f2 !== undefined ? plant.prev_long_f2 : hasPrevF2 ? prevF2 : '';
-          const displayPrevF3 =
-            plant.prev_long_f3 !== undefined ? plant.prev_long_f3 : hasPrevF3 ? prevF3 : '';
+          const displayPrevF1 = isAdmin
+            ? plant.prev_long_f1 !== undefined && plant.prev_long_f1 !== ''
+              ? plant.prev_long_f1
+              : hasPrevF1
+                ? prevF1
+                : ''
+            : plant.prev_long_f1 ?? '';
+          const displayPrevF2 = isAdmin
+            ? plant.prev_long_f2 !== undefined && plant.prev_long_f2 !== ''
+              ? plant.prev_long_f2
+              : hasPrevF2
+                ? prevF2
+                : ''
+            : plant.prev_long_f2 ?? '';
+          const displayPrevF3 = isAdmin
+            ? plant.prev_long_f3 !== undefined && plant.prev_long_f3 !== ''
+              ? plant.prev_long_f3
+              : hasPrevF3
+                ? prevF3
+                : ''
+            : plant.prev_long_f3 ?? '';
 
           return (
-            <div key={plant.id + '-' + pIdx} className="plant-evaluation-card">
+            <div
+              key={`${currentValve.id || currentValveIndex}-${plant.id}-${pIdx}`}
+              className="plant-evaluation-card"
+            >
               <div className="plant-card-header">
                 <div className="plant-badge-title">
                   <i className="fa-solid fa-tree" style={{ color: 'var(--secondary)' }} />
